@@ -4,4 +4,4 @@ Rusty Potato Player is a lightweight, portable music player for Windows x64. Thi
 
 Planned features include a zoomable waveform, variable playback speed, and A–B looping.
 
-The repository currently contains the Rust project skeleton, [design notes in Japanese](PLAN.md), and a [resampling benchmark](docs/resampling.md).
+The repository currently contains the Rust project skeleton, [design notes in Japanese](PLAN.md), and [resampling benchmark results](docs/resampling.md).

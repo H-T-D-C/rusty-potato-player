@@ -1,6 +1,6 @@
 # rubato の処理時間と音質の比較
 
-[外部ライブラリ](dependencies.md) ・ [内部設計](architecture.md) ・ [比較プログラム](reference/rubato-compare/src/main.rs)
+[外部ライブラリ](dependencies.md) ・ [内部設計](architecture.md)
 
 **案Bの Sinc 256 + Linear を採用する。** 音質設定の UI は設けない。フィルター長は256、補間は Linear、オーバーサンプリング係数は128、窓関数は BlackmanHarris2、カットオフは自動とする。等速かつ音源と出力のサンプリング周波数が同じ場合は変換を省く。
 
@@ -42,7 +42,7 @@
 
 ## 再現方法と制約
 
-Windows x64、AMD Ryzen 7 7840HS、rubato 5.1.1、Release、FFT 機能なし。アプリ本体から独立した[比較用プロジェクト](reference/rubato-compare/Cargo.toml)をリポジトリのルートから実行する。
+Windows x64、AMD Ryzen 7 7840HS、rubato 5.1.1、Release、FFT 機能なし。比較用プロジェクトは `dev` ブランチの `docs/reference/rubato-compare/` にある。`dev` のリポジトリルートで下記のコマンドを実行する。
 
 ```powershell
 cargo run --release --locked --manifest-path docs/reference/rubato-compare/Cargo.toml --target-dir target/rubato-compare/target
