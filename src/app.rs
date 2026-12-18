@@ -1,5 +1,5 @@
 use crate::{
-    Player,
+    Player, SettingsWindow,
     audio::{self, Command, DeviceEntry, Event, decoder::Info},
     dialog::{self, AUDIO_EXTENSIONS},
     logger::Logger,
@@ -94,6 +94,8 @@ struct App {
     cache_limit_bytes: u64,
     cache_epoch: Arc<AtomicU64>,
     expanded_height: Option<f64>,
+    settings_win: Option<SettingsWindow>,
+    settings_devices: Vec<DeviceEntry>,
     saved_settings: Settings,
     settings_broken: bool,
     logger: Option<Logger>,
@@ -143,24 +145,209 @@ impl App {
         })
     }
 
-    fn clear_waveform_cache(&self, ui: &Player) {
-        let Ok(dir) = waveform::cache::cache_dir() else {
-            ui.set_notice("波形キャッシュの保存先を確認できません".into());
-            return;
-        };
+    fn clear_waveform_cache_message(&self) -> Result<String, &'static str> {
+        let dir =
+            waveform::cache::cache_dir().map_err(|_| "波形キャッシュの保存先を確認できません")?;
         match waveform::cache::clear(&dir, &self.cache_epoch) {
             Ok(report) if report.removed_files == 0 => {
-                ui.set_notice("削除対象の波形キャッシュはありません".into());
+                Ok("削除対象の波形キャッシュはありません".into())
             }
-            Ok(report) => ui.set_notice(
-                format!(
-                    "波形キャッシュを {} 件（{}）削除しました",
-                    report.removed_files,
-                    waveform::cache::format_bytes(report.removed_bytes)
-                )
-                .into(),
-            ),
-            Err(_) => ui.set_notice("波形キャッシュを削除できませんでした".into()),
+            Ok(report) => Ok(format!(
+                "波形キャッシュを {} 件（{}）削除しました",
+                report.removed_files,
+                waveform::cache::format_bytes(report.removed_bytes)
+            )),
+            Err(_) => Err("波形キャッシュを削除できませんでした"),
+        }
+    }
+
+    fn set_waves(&mut self, ui: &Player, waves: bool) {
+        if ui.get_waves() == waves {
+            return;
+        }
+        ui.set_waves(waves);
+        let expanded = &mut self.expanded_height;
+        ui.window().with_winit_window(|window| {
+            let min_h = if waves {
+                FULL_MIN_HEIGHT
+            } else {
+                COMPACT_HEIGHT
+            };
+            window.set_min_inner_size(Some(LogicalSize::new(MIN_WIDTH, min_h)));
+            if !window.is_maximized() {
+                let scale = window.scale_factor();
+                let size = window.inner_size().to_logical::<f64>(scale);
+                let next_h = toggle_window_height(waves, size.height, expanded);
+                let _ = window.request_inner_size(LogicalSize::new(size.width, next_h));
+            }
+        });
+        if waves {
+            self.start_wave(ui);
+        } else {
+            self.clear_wave(ui);
+        }
+    }
+
+    fn refresh_settings_devices(&mut self, win: &SettingsWindow, selected_id: &str) {
+        let available = audio::list_devices();
+        let mut entries = Vec::with_capacity(available.len() + 2);
+        entries.push(DeviceEntry {
+            id: audio::DEFAULT_DEVICE.to_owned(),
+            label: "Windows の既定".to_owned(),
+        });
+        let mut found = selected_id == audio::DEFAULT_DEVICE;
+        for name in available {
+            if name == selected_id {
+                found = true;
+            }
+            entries.push(DeviceEntry {
+                id: name.clone(),
+                label: name,
+            });
+        }
+        if !found {
+            entries.push(DeviceEntry {
+                id: selected_id.to_owned(),
+                label: format!("{selected_id}（未接続）"),
+            });
+        }
+        let selected_index = entries
+            .iter()
+            .position(|e| e.id == selected_id)
+            .unwrap_or(0) as i32;
+        let labels: Vec<SharedString> = entries.iter().map(|e| e.label.as_str().into()).collect();
+        self.settings_devices = entries;
+        win.set_device_labels(ModelRc::new(VecModel::from(labels)));
+        win.set_device_index(selected_index);
+    }
+
+    fn fill_settings_form(&mut self, win: &SettingsWindow, target: &Settings) {
+        self.refresh_settings_devices(win, &target.output_device);
+        win.set_volume_text(target.volume.to_string().into());
+        win.set_muted(target.muted);
+        win.set_speed_text(format!("{:.2}", target.speed as f64 / 100.).into());
+        win.set_loop_track(target.loop_track);
+        win.set_waves(target.waves);
+        win.set_cache_enabled(target.cache_enabled);
+        win.set_cache_threshold_text(
+            settings::format_threshold_seconds(target.cache_threshold_ms).into(),
+        );
+        let (limit_text, limit_unit) = settings::split_cache_limit(target.cache_limit_bytes);
+        win.set_cache_limit_text(limit_text.into());
+        win.set_cache_limit_unit(limit_unit);
+        win.set_logging(target.logging);
+    }
+
+    fn read_settings_form(&self, win: &SettingsWindow) -> Result<Settings, &'static str> {
+        let idx = usize::try_from(win.get_device_index()).unwrap_or(0);
+        let output_device = self
+            .settings_devices
+            .get(idx)
+            .map_or_else(|| audio::DEFAULT_DEVICE.to_owned(), |e| e.id.clone());
+        let volume = settings::parse_volume(win.get_volume_text().as_str())?;
+        let speed = settings::parse_speed(win.get_speed_text().as_str())?;
+        let cache_threshold_ms =
+            settings::parse_threshold_seconds(win.get_cache_threshold_text().as_str())?;
+        let cache_limit_bytes = settings::parse_cache_limit(
+            win.get_cache_limit_text().as_str(),
+            win.get_cache_limit_unit(),
+        )?;
+        Ok(Settings {
+            output_device,
+            volume,
+            muted: win.get_muted(),
+            speed,
+            loop_track: win.get_loop_track(),
+            waves: win.get_waves(),
+            cache_enabled: win.get_cache_enabled(),
+            cache_threshold_ms,
+            cache_limit_bytes,
+            logging: win.get_logging(),
+        })
+    }
+
+    fn update_settings_dirty(&self, ui: &Player, win: &SettingsWindow) {
+        match self.read_settings_form(win) {
+            Ok(draft) => {
+                win.set_error_text("".into());
+                win.set_dirty(draft != self.current_settings(ui));
+            }
+            Err(msg) => {
+                win.set_error_text(msg.into());
+                win.set_dirty(true);
+            }
+        }
+    }
+
+    fn apply_settings(&mut self, ui: &Player, win: &SettingsWindow) -> bool {
+        let next = match self.read_settings_form(win) {
+            Ok(s) => s,
+            Err(msg) => {
+                win.set_error_text(msg.into());
+                return false;
+            }
+        };
+        let prev = self.current_settings(ui);
+
+        if next.output_device != prev.output_device {
+            self.preferred_device = next.output_device.clone();
+            if self.audio.is_some() {
+                self.send(Command::SetDevice(next.output_device.clone()));
+            } else {
+                self.device_fallback = false;
+            }
+        }
+        if next.volume != prev.volume || next.muted != prev.muted {
+            ui.set_volume(next.volume);
+            ui.set_muted(next.muted);
+            self.send(Command::Volume(volume(ui)));
+        }
+        if next.speed != prev.speed {
+            self.speed = next.speed;
+            ui.set_speed_label(format!("{:.2}x", self.speed as f64 / 100.).into());
+            self.transport(ui, None, self.state.playing);
+        }
+        if next.loop_track != prev.loop_track {
+            if next.loop_track {
+                self.set_repeat(ui, Repeat::Track);
+            } else if self.repeat == Repeat::Track {
+                self.set_repeat(ui, Repeat::Off);
+            }
+        }
+        if next.waves != prev.waves {
+            self.set_waves(ui, next.waves);
+        }
+        self.cache_enabled = next.cache_enabled;
+        self.cache_threshold_ms = next.cache_threshold_ms;
+        self.cache_limit_bytes = next.cache_limit_bytes;
+        if next.cache_limit_bytes < prev.cache_limit_bytes
+            && let Ok(dir) = waveform::cache::cache_dir()
+        {
+            let _ = waveform::cache::enforce_limit(&dir, next.cache_limit_bytes, None);
+        }
+        if next.logging != prev.logging {
+            self.set_logging(ui, next.logging);
+        }
+
+        let applied = self.current_settings(ui);
+        win.set_logging(applied.logging);
+        if self.settings_broken {
+            win.set_error_text(
+                "settings.toml に構文エラーがあるため、今回の起動中のみ適用しました".into(),
+            );
+        } else if settings::save_changes(&self.saved_settings, &applied).is_ok() {
+            self.saved_settings = applied;
+            win.set_error_text("".into());
+        } else {
+            win.set_error_text("設定を保存できません。今回の起動中のみ適用します".into());
+        }
+        win.set_dirty(false);
+        true
+    }
+
+    fn hide_settings(&self) {
+        if let Some(win) = &self.settings_win {
+            let _ = win.hide();
         }
     }
 
@@ -733,30 +920,7 @@ impl App {
                 ui.set_speed_label(format!("{:.2}x", self.speed as f64 / 100.).into());
                 self.transport(ui, None, playing);
             }
-            "waves" => {
-                let waves = !ui.get_waves();
-                ui.set_waves(waves);
-                let expanded = &mut self.expanded_height;
-                ui.window().with_winit_window(|window| {
-                    let min_h = if waves {
-                        FULL_MIN_HEIGHT
-                    } else {
-                        COMPACT_HEIGHT
-                    };
-                    window.set_min_inner_size(Some(LogicalSize::new(MIN_WIDTH, min_h)));
-                    if !window.is_maximized() {
-                        let scale = window.scale_factor();
-                        let size = window.inner_size().to_logical::<f64>(scale);
-                        let next_h = toggle_window_height(waves, size.height, expanded);
-                        let _ = window.request_inner_size(LogicalSize::new(size.width, next_h));
-                    }
-                });
-                if waves {
-                    self.start_wave(ui);
-                } else {
-                    self.clear_wave(ui);
-                }
-            }
+            "waves" => self.set_waves(ui, !ui.get_waves()),
             "zoom-in" | "zoom-out" | "full" | "left" | "right" => {
                 if let Some(info) = self.info {
                     let seconds = info.frames as f64 / info.rate as f64;
@@ -781,6 +945,123 @@ impl App {
             _ => {}
         }
     }
+}
+
+fn open_settings(state: &Rc<RefCell<App>>, ui: &Player) {
+    let existing = state
+        .borrow()
+        .settings_win
+        .as_ref()
+        .map(ComponentHandle::clone_strong);
+    let win = match existing {
+        Some(win) => win,
+        None => {
+            let Ok(win) = SettingsWindow::new() else {
+                ui.set_notice("設定画面を開けませんでした".into());
+                return;
+            };
+            let ui_weak = ui.as_weak();
+            let win_weak = win.as_weak();
+            let st = state.clone();
+            win.on_edited(move || {
+                if let (Some(ui), Some(win)) = (ui_weak.upgrade(), win_weak.upgrade()) {
+                    st.borrow().update_settings_dirty(&ui, &win);
+                }
+            });
+
+            let win_weak = win.as_weak();
+            let st = state.clone();
+            win.on_refresh_devices(move || {
+                if let Some(win) = win_weak.upgrade() {
+                    let mut app = st.borrow_mut();
+                    let idx = usize::try_from(win.get_device_index()).unwrap_or(0);
+                    let selected_id = app
+                        .settings_devices
+                        .get(idx)
+                        .map_or_else(|| audio::DEFAULT_DEVICE.to_owned(), |e| e.id.clone());
+                    app.refresh_settings_devices(&win, &selected_id);
+                }
+            });
+
+            let win_weak = win.as_weak();
+            let st = state.clone();
+            win.on_clear_cache(move || {
+                if let Some(win) = win_weak.upgrade() {
+                    match st.borrow().clear_waveform_cache_message() {
+                        Ok(msg) => {
+                            win.set_error_text("".into());
+                            win.set_cache_clear_status(msg.into());
+                        }
+                        Err(msg) => win.set_error_text(msg.into()),
+                    }
+                }
+            });
+
+            let ui_weak = ui.as_weak();
+            let win_weak = win.as_weak();
+            let st = state.clone();
+            win.on_reset_defaults(move || {
+                if let (Some(ui), Some(win)) = (ui_weak.upgrade(), win_weak.upgrade()) {
+                    let mut app = st.borrow_mut();
+                    app.fill_settings_form(&win, &Settings::default());
+                    app.update_settings_dirty(&ui, &win);
+                }
+            });
+
+            let ui_weak = ui.as_weak();
+            let win_weak = win.as_weak();
+            let st = state.clone();
+            win.on_apply(move || {
+                if let (Some(ui), Some(win)) = (ui_weak.upgrade(), win_weak.upgrade()) {
+                    st.borrow_mut().apply_settings(&ui, &win);
+                }
+            });
+
+            let ui_weak = ui.as_weak();
+            let win_weak = win.as_weak();
+            let st = state.clone();
+            win.on_ok(move || {
+                if let (Some(ui), Some(win)) = (ui_weak.upgrade(), win_weak.upgrade())
+                    && (!win.get_dirty() || st.borrow_mut().apply_settings(&ui, &win))
+                {
+                    let _ = win.hide();
+                }
+            });
+
+            let win_weak = win.as_weak();
+            win.on_cancel(move || {
+                if let Some(win) = win_weak.upgrade() {
+                    let _ = win.hide();
+                }
+            });
+
+            let win_weak = win.as_weak();
+            win.on_drag_move(move || {
+                if let Some(win) = win_weak.upgrade() {
+                    win.window().with_winit_window(|w| {
+                        let _ = w.drag_window();
+                    });
+                }
+            });
+
+            win.window()
+                .on_close_requested(|| slint::CloseRequestResponse::HideWindow);
+
+            state.borrow_mut().settings_win = Some(win.clone_strong());
+            win
+        }
+    };
+
+    {
+        let mut app = state.borrow_mut();
+        let current = app.current_settings(ui);
+        app.fill_settings_form(&win, &current);
+    }
+    win.set_device_popup(false);
+    win.set_error_text("".into());
+    win.set_cache_clear_status("".into());
+    win.set_dirty(false);
+    let _ = win.show();
 }
 
 pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
@@ -822,6 +1103,8 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
         cache_limit_bytes: initial.cache_limit_bytes,
         cache_epoch: Arc::new(AtomicU64::new(0)),
         expanded_height: None,
+        settings_win: None,
+        settings_devices: Vec::new(),
         saved_settings: initial,
         settings_broken: loaded.syntax_error,
         logger: None,
@@ -856,19 +1139,9 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
         match cmd.as_str() {
             "open" => state.borrow_mut().pick_file(&ui),
             "device-menu" => state.borrow_mut().refresh_devices(&ui),
-            "clear-cache" => state.borrow().clear_waveform_cache(&ui),
-            "logging" => {
-                ui.set_notice("".into());
-                let mut app = state.borrow_mut();
-                app.set_logging(&ui, !ui.get_logging());
-                let enabled = ui.get_logging();
-                if settings::save_logging(enabled).is_ok() {
-                    app.saved_settings.logging = enabled;
-                } else {
-                    ui.set_notice("ログ設定を保存できません。今回の起動中のみ適用します".into());
-                }
-            }
+            "settings" => open_settings(&state, &ui),
             "exit" => {
+                state.borrow().hide_settings();
                 let _ = ui.hide();
             }
             "minimize" => ui.window().set_minimized(true),
@@ -944,6 +1217,11 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
             state.borrow().send(Command::Volume(volume(&ui)));
         }
     });
+    let state = app.clone();
+    ui.window().on_close_requested(move || {
+        state.borrow().hide_settings();
+        slint::CloseRequestResponse::HideWindow
+    });
     ui.show()?;
     if !ui.get_waves() {
         ui.window().with_winit_window(|window| {
@@ -977,6 +1255,7 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
     }
     let result = slint::run_event_loop();
     let mut app = app.borrow_mut();
+    app.settings_win = None;
     app.device_watcher = None;
     app.audio = None;
     app.wave = None;

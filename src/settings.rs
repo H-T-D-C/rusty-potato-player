@@ -340,19 +340,94 @@ fn apply_diff(doc: &mut DocumentMut, initial: &Settings, current: &Settings) -> 
     Ok(changed)
 }
 
-pub fn save_logging(enabled: bool) -> io::Result<()> {
-    let path = settings_path()?;
-    let mut doc = read_doc(&path)?;
-    set_value(&mut doc, "logging", "enabled", Value::from(enabled))?;
-    write_doc(&path, &doc)
-}
-
 pub fn save_changes(initial: &Settings, current: &Settings) -> io::Result<bool> {
     if initial == current {
         return Ok(false);
     }
     let path = settings_path()?;
     save_changes_to(&path, initial, current)
+}
+
+pub fn format_threshold_seconds(ms: u32) -> String {
+    if ms.is_multiple_of(1000) {
+        format!("{}.0", ms / 1000)
+    } else {
+        let mut s = format!("{:.3}", ms as f64 / 1000.);
+        while s.ends_with('0') {
+            s.pop();
+        }
+        s
+    }
+}
+
+pub fn parse_threshold_seconds(text: &str) -> Result<u32, &'static str> {
+    let v = text
+        .trim()
+        .parse::<f64>()
+        .map_err(|_| "生成時間の下限は 0〜3600 秒の数値で入力してください")?;
+    if !v.is_finite() || !(0.0..=3600.0).contains(&v) {
+        return Err("生成時間の下限は 0〜3600 秒の数値で入力してください");
+    }
+    Ok((v * 1000.).round().clamp(0., 3_600_000.) as u32)
+}
+
+pub fn split_cache_limit(bytes: u64) -> (String, i32) {
+    const KIB: u64 = 1024;
+    const MIB: u64 = 1024 * 1024;
+    const GIB: u64 = 1024 * 1024 * 1024;
+    if bytes == 0 {
+        return ("0".into(), 1);
+    }
+    if bytes.is_multiple_of(GIB) {
+        return ((bytes / GIB).to_string(), 2);
+    }
+    if bytes.is_multiple_of(MIB) {
+        return ((bytes / MIB).to_string(), 1);
+    }
+    if bytes.is_multiple_of(KIB) {
+        return ((bytes / KIB).to_string(), 0);
+    }
+    (format!("{:.1}", bytes as f64 / KIB as f64), 0)
+}
+
+pub fn parse_cache_limit(text: &str, unit: i32) -> Result<u64, &'static str> {
+    let v = text
+        .trim()
+        .parse::<f64>()
+        .map_err(|_| "キャッシュ上限は 0 以上の数値で入力してください")?;
+    let scale = match unit {
+        0 => 1024.0,
+        1 => 1024.0 * 1024.0,
+        2 => 1024.0 * 1024.0 * 1024.0,
+        _ => return Err("キャッシュ上限の単位が不正です"),
+    };
+    let bytes = v * scale;
+    if !v.is_finite() || v < 0.0 || !bytes.is_finite() || bytes > MAX_CACHE_LIMIT_BYTES as f64 {
+        return Err("キャッシュ上限は 0〜1024 GB の範囲で入力してください");
+    }
+    Ok(bytes.round() as u64)
+}
+
+pub fn parse_volume(text: &str) -> Result<i32, &'static str> {
+    let v = text
+        .trim()
+        .parse::<i32>()
+        .map_err(|_| "音量は 0〜100 の整数で入力してください")?;
+    if !(0..=100).contains(&v) {
+        return Err("音量は 0〜100 の整数で入力してください");
+    }
+    Ok(v)
+}
+
+pub fn parse_speed(text: &str) -> Result<i32, &'static str> {
+    let v = text
+        .trim()
+        .parse::<f64>()
+        .map_err(|_| "再生速度は 0.25〜2.00 の数値で入力してください")?;
+    if !v.is_finite() || !(0.25..=2.0).contains(&v) {
+        return Err("再生速度は 0.25〜2.00 の数値で入力してください");
+    }
+    Ok((v * 100.).round().clamp(25., 200.) as i32)
 }
 
 fn save_changes_to(path: &Path, initial: &Settings, current: &Settings) -> io::Result<bool> {
@@ -531,5 +606,32 @@ cache_limit_bytes = -1
         assert!(reloaded.notice.is_none());
         assert_eq!(reloaded.settings, next);
         let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn form_helpers_convert_and_validate_units_and_ranges() {
+        assert_eq!(format_threshold_seconds(1000), "1.0");
+        assert_eq!(format_threshold_seconds(500), "0.5");
+        assert_eq!(format_threshold_seconds(1250), "1.25");
+        assert_eq!(parse_threshold_seconds("1.0"), Ok(1000));
+        assert_eq!(parse_threshold_seconds("0"), Ok(0));
+        assert!(parse_threshold_seconds("-0.1").is_err());
+        assert!(parse_threshold_seconds("3601").is_err());
+
+        assert_eq!(split_cache_limit(512 * 1024 * 1024), ("512".into(), 1));
+        assert_eq!(split_cache_limit(2 * 1024 * 1024 * 1024), ("2".into(), 2));
+        assert_eq!(split_cache_limit(256 * 1024), ("256".into(), 0));
+        assert_eq!(split_cache_limit(0), ("0".into(), 1));
+        assert_eq!(parse_cache_limit("512", 1), Ok(512 * 1024 * 1024));
+        assert_eq!(parse_cache_limit("1", 2), Ok(1024 * 1024 * 1024));
+        assert_eq!(parse_cache_limit("64", 0), Ok(64 * 1024));
+        assert!(parse_cache_limit("-1", 1).is_err());
+        assert!(parse_cache_limit("2048", 2).is_err());
+
+        assert_eq!(parse_volume("80"), Ok(80));
+        assert!(parse_volume("101").is_err());
+        assert_eq!(parse_speed("1.25"), Ok(125));
+        assert!(parse_speed("0.2").is_err());
+        assert!(parse_speed("2.5").is_err());
     }
 }

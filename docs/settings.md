@@ -49,7 +49,7 @@
 
 ## 設定ファイルの例
 
-[TOML](https://toml.io/en/v1.0.0) では `[playback]` などの見出しで項目をグループ化する。現在の試作では `audio.output_device`・`playback.volume_percent`・`playback.muted`・`playback.speed`・`playback.loop_track`・`waveform.visible`・`waveform.cache_enabled`・`waveform.cache_threshold_seconds`・`waveform.cache_limit_bytes` を起動時に復元し、変更があった項目だけを終了時に保存する。`logging.enabled` は切り替え時に保存する。
+[TOML](https://toml.io/en/v1.0.0) では `[playback]` などの見出しで項目をグループ化する。現在の試作では `audio.output_device`・`playback.volume_percent`・`playback.muted`・`playback.speed`・`playback.loop_track`・`waveform.visible`・`waveform.cache_enabled`・`waveform.cache_threshold_seconds`・`waveform.cache_limit_bytes`・`logging.enabled` を起動時に復元し、「その他 → 設定…」の設定画面での適用時および終了時に、変更があった項目だけをコメントを保って保存する。
 
 ```toml
 [audio]

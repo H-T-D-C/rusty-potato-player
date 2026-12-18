@@ -1,0 +1,485 @@
+component FormLabel inherits Text {
+    color: #dcdcdc;
+    font-size: 12px;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+component HintText inherits Text {
+    color: #9e9e9e;
+    font-size: 11px;
+    wrap: word-wrap;
+}
+
+component ActionButton inherits Rectangle {
+    in property <string> caption;
+    in property <bool> active: true;
+    in property <bool> primary;
+    in property <bool> danger;
+    callback hit();
+    height: 28px;
+    border-radius: 3px;
+    border-width: 1px;
+    background:
+        !active ? #2c2c2c :
+        danger ? (area.has-hover ? #7a2020 : transparent) :
+        primary ? (area.pressed ? #316337 : area.has-hover ? #4b8e53 : #3e7a45) :
+        (area.pressed ? #2b2b2b : area.has-hover ? #444444 : #363636);
+    border-color:
+        !active ? #424242 :
+        danger ? transparent :
+        primary ? #5aa862 : #5a5a5a;
+    accessible-role: button;
+    accessible-label: caption;
+    Text {
+        text: root.caption;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        font-size: root.danger ? 15px : 12px;
+        color: !root.active ? #777777 : root.primary ? #ffffff : #e2e2e2;
+    }
+    area := TouchArea { enabled: root.active; clicked => { root.hit(); } }
+}
+
+component CheckItem inherits Rectangle {
+    in-out property <bool> checked;
+    in property <string> caption;
+    callback toggled();
+    height: 24px;
+    background: transparent;
+    Rectangle {
+        x: 0px; y: 4px; width: 16px; height: 16px;
+        border-radius: 2px;
+        border-width: 1px;
+        background: root.checked ? #f0f0f0 : #2b2b2b;
+        border-color: root.checked ? #f0f0f0 : #b8b8b8;
+        Text {
+            visible: root.checked;
+            text: "✓";
+            color: #1e1e1e;
+            font-size: 12px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+    Text {
+        x: 24px; y: 0px; width: parent.width - 24px; height: parent.height;
+        text: root.caption;
+        color: #e2e2e2;
+        font-size: 12px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    TouchArea {
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled();
+        }
+    }
+}
+
+component InputBox inherits Rectangle {
+    in-out property <string> text;
+    callback changed();
+    height: 28px;
+    background: #2f2f2f;
+    border-radius: 3px;
+    border-width: 1px;
+    border-color: input.has-focus ? #78b4ff : #555555;
+    input := TextInput {
+        x: 8px; y: 0px; width: parent.width - 16px; height: parent.height;
+        text <=> root.text;
+        color: #ececec;
+        font-size: 12px;
+        vertical-alignment: center;
+        single-line: true;
+        edited => { root.changed(); }
+    }
+}
+
+export component SettingsWindow inherits Window {
+    title: "設定 - Rusty Potato Player";
+    icon: @image-url("../assets/icons/potato.png");
+    preferred-width: 660px;
+    preferred-height: 460px;
+    min-width: 560px;
+    min-height: 400px;
+    no-frame: true;
+    background: #262626;
+    default-font-family: "Yu Gothic UI";
+
+    in-out property <int> category: 0;
+    in-out property <bool> device-popup: false;
+
+    in property <[string]> device-labels;
+    in-out property <int> device-index: 0;
+    in-out property <string> volume-text: "80";
+    in-out property <bool> muted: false;
+    in-out property <string> speed-text: "1.00";
+    in-out property <bool> loop-track: false;
+
+    in-out property <bool> waves: true;
+    in-out property <bool> cache-enabled: true;
+    in-out property <string> cache-threshold-text: "1.0";
+    in-out property <string> cache-limit-text: "512";
+    in-out property <int> cache-limit-unit: 1;
+    in property <string> cache-clear-status;
+
+    in-out property <bool> logging: false;
+
+    in property <bool> dirty: false;
+    in property <string> error-text;
+
+    callback edited();
+    callback refresh-devices();
+    callback clear-cache();
+    callback reset-defaults();
+    callback apply();
+    callback ok();
+    callback cancel();
+    callback drag-move();
+
+    forward-focus: keys;
+    keys := FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.Escape) {
+                if (root.device-popup) {
+                    root.device-popup = false;
+                } else {
+                    root.cancel();
+                }
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    // Title bar
+    Rectangle {
+        x: 1px; y: 1px; width: parent.width - 2px; height: 28px;
+        background: #2d2d2d;
+        Image { x: 10px; y: 6px; width: 16px; height: 16px; source: @image-url("../assets/icons/potato.png"); }
+        Text {
+            x: 32px; y: 0px; height: parent.height;
+            text: "設定";
+            color: #e2e2e2;
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+        TouchArea {
+            x: 0px; y: 0px; width: parent.width - 36px; height: parent.height;
+            moved => { if (self.pressed) { root.drag-move(); } }
+        }
+        ActionButton {
+            x: parent.width - 34px; y: 0px; width: 34px; height: 28px;
+            caption: "×";
+            danger: true;
+            hit => { root.cancel(); }
+        }
+    }
+
+    // Left category sidebar
+    Rectangle {
+        x: 1px; y: 29px; width: 152px; height: parent.height - 30px;
+        background: #242424;
+        for name[i] in ["音声・再生", "波形・キャッシュ", "ログ"]: Rectangle {
+            x: 10px; y: 12px + i * 32px; width: parent.width - 20px; height: 28px;
+            border-radius: 2px;
+            border-width: root.category == i ? 1px : 0px;
+            border-color: #9e9e9e;
+            background: root.category == i ? #383838 : area.has-hover ? #303030 : transparent;
+            Text {
+                x: 10px; width: parent.width - 16px; height: parent.height;
+                text: name;
+                color: root.category == i ? #ffffff : #d0d0d0;
+                font-size: 12px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            area := TouchArea {
+                clicked => {
+                    root.device-popup = false;
+                    root.category = i;
+                }
+            }
+        }
+    }
+    // Vertical divider
+    Rectangle { x: 153px; y: 29px; width: 1px; height: parent.height - 30px; background: #3b3b3b; }
+
+    // Right content pane
+    Rectangle {
+        x: 154px; y: 29px; width: parent.width - 155px; height: parent.height - 82px;
+        background: transparent;
+
+        // Category 0: Audio & Playback
+        if root.category == 0: Rectangle {
+            x: 20px; y: 14px; width: parent.width - 40px; height: parent.height - 20px;
+            Text {
+                x: 0px; y: 0px; text: "音声・再生";
+                color: #f0f0f0; font-size: 14px; font-weight: 600;
+            }
+            HintText {
+                x: 88px; y: 3px; width: parent.width - 88px;
+                text: "出力機器と再生時の基本設定を変更します。";
+            }
+
+            // Output device row
+            FormLabel { x: 0px; y: 36px; width: 112px; height: 28px; text: "出力機器"; color: #b5b5b5; }
+            Rectangle {
+                x: 116px; y: 36px; width: parent.width - 180px; height: 28px;
+                background: #2f2f2f; border-radius: 3px; border-width: 1px;
+                border-color: root.device-popup ? #78b4ff : #555555;
+                Text {
+                    x: 8px; width: parent.width - 26px; height: parent.height;
+                    text: root.device-index >= 0 && root.device-index < root.device-labels.length
+                        ? root.device-labels[root.device-index] : "Windows の既定";
+                    color: #ececec; font-size: 12px; vertical-alignment: center; overflow: elide;
+                }
+                Text {
+                    x: parent.width - 18px; width: 14px; height: parent.height;
+                    text: "▾"; color: #b5b5b5; font-size: 11px;
+                    horizontal-alignment: center; vertical-alignment: center;
+                }
+                TouchArea {
+                    clicked => {
+                        if (!root.device-popup) { root.refresh-devices(); }
+                        root.device-popup = !root.device-popup;
+                    }
+                }
+            }
+            ActionButton {
+                x: parent.width - 58px; y: 36px; width: 58px;
+                caption: "更新";
+                hit => { root.refresh-devices(); }
+            }
+            HintText {
+                x: 116px; y: 70px; width: parent.width - 116px;
+                text: "指定した機器が切断された場合は自動で Windows の既定出力に切り替わり、スピーカーから音が出る場合があります。";
+            }
+
+            // Volume & mute row
+            FormLabel { x: 0px; y: 114px; width: 112px; height: 28px; text: "音量"; color: #b5b5b5; }
+            InputBox {
+                x: 116px; y: 114px; width: 72px;
+                text <=> root.volume-text;
+                changed => { root.edited(); }
+            }
+            FormLabel { x: 194px; y: 114px; width: 20px; height: 28px; text: "%"; color: #b5b5b5; }
+            CheckItem {
+                x: 226px; y: 116px; width: 120px;
+                checked <=> root.muted;
+                caption: "ミュート";
+                toggled => { root.edited(); }
+            }
+
+            // Speed row
+            FormLabel { x: 0px; y: 154px; width: 112px; height: 28px; text: "再生速度"; color: #b5b5b5; }
+            InputBox {
+                x: 116px; y: 154px; width: 72px;
+                text <=> root.speed-text;
+                changed => { root.edited(); }
+            }
+            FormLabel { x: 194px; y: 154px; width: 140px; height: 28px; text: "倍（0.25〜2.00）"; color: #b5b5b5; }
+
+            // Loop row
+            FormLabel { x: 0px; y: 196px; width: 112px; height: 24px; text: "ループ"; color: #b5b5b5; }
+            CheckItem {
+                x: 116px; y: 196px; width: parent.width - 116px;
+                checked <=> root.loop-track;
+                caption: "1曲ループを有効にする";
+                toggled => { root.edited(); }
+            }
+            HintText {
+                x: 116px; y: 224px; width: parent.width - 116px;
+                text: "範囲ループ（A–B）は曲を開くたびに解除され、設定ファイルには保存されません。";
+            }
+        }
+
+        // Category 1: Waveform & Cache
+        if root.category == 1: Rectangle {
+            x: 20px; y: 14px; width: parent.width - 40px; height: parent.height - 20px;
+            Text {
+                x: 0px; y: 0px; text: "波形・キャッシュ";
+                color: #f0f0f0; font-size: 14px; font-weight: 600;
+            }
+            HintText {
+                x: 132px; y: 3px; width: parent.width - 132px;
+                text: "波形の表示と選択的キャッシュを設定します。";
+            }
+
+            CheckItem {
+                x: 0px; y: 36px; width: parent.width;
+                checked <=> root.waves;
+                caption: "波形を表示する";
+                toggled => { root.edited(); }
+            }
+            CheckItem {
+                x: 0px; y: 68px; width: parent.width;
+                checked <=> root.cache-enabled;
+                caption: "解析に時間がかかった曲の波形概要を保存する（.wfp）";
+                toggled => { root.edited(); }
+            }
+
+            FormLabel { x: 0px; y: 106px; width: 136px; height: 28px; text: "保存する生成時間"; color: #b5b5b5; }
+            InputBox {
+                x: 140px; y: 106px; width: 76px;
+                text <=> root.cache-threshold-text;
+                changed => { root.edited(); }
+            }
+            FormLabel { x: 222px; y: 106px; width: parent.width - 222px; height: 28px; text: "秒以上かかった曲のみ保存"; color: #b5b5b5; }
+
+            FormLabel { x: 0px; y: 146px; width: 136px; height: 28px; text: "キャッシュ容量上限"; color: #b5b5b5; }
+            InputBox {
+                x: 140px; y: 146px; width: 76px;
+                text <=> root.cache-limit-text;
+                changed => { root.edited(); }
+            }
+            for unit[u] in ["KB", "MB", "GB"]: Rectangle {
+                x: 224px + u * 44px; y: 146px; width: 40px; height: 28px;
+                border-radius: 3px; border-width: 1px;
+                background: root.cache-limit-unit == u ? #3e7a45 : uarea.has-hover ? #404040 : #323232;
+                border-color: root.cache-limit-unit == u ? #5aa862 : #555555;
+                Text {
+                    text: unit;
+                    color: root.cache-limit-unit == u ? #ffffff : #d0d0d0;
+                    font-size: 11px;
+                    horizontal-alignment: center; vertical-alignment: center;
+                }
+                uarea := TouchArea {
+                    clicked => {
+                        if (root.cache-limit-unit != u) {
+                            root.cache-limit-unit = u;
+                            root.edited();
+                        }
+                    }
+                }
+            }
+            HintText {
+                x: 140px; y: 180px; width: parent.width - 140px;
+                text: "上限を超えると保存日時が古いキャッシュから順に削除されます。";
+            }
+
+            FormLabel { x: 0px; y: 214px; width: 136px; height: 28px; text: "手動クリア"; color: #b5b5b5; }
+            ActionButton {
+                x: 140px; y: 214px; width: 164px;
+                caption: "キャッシュを今すぐ削除";
+                hit => { root.clear-cache(); }
+            }
+            HintText {
+                x: 140px; y: 248px; width: parent.width - 140px;
+                color: root.cache-clear-status != "" ? #8fd196 : #9e9e9e;
+                text: root.cache-clear-status != ""
+                    ? root.cache-clear-status
+                    : "保存がオフの場合も既存の波形キャッシュを削除できます。";
+            }
+        }
+
+        // Category 2: Logging
+        if root.category == 2: Rectangle {
+            x: 20px; y: 14px; width: parent.width - 40px; height: parent.height - 20px;
+            Text {
+                x: 0px; y: 0px; text: "ログ";
+                color: #f0f0f0; font-size: 14px; font-weight: 600;
+            }
+            HintText {
+                x: 46px; y: 3px; width: parent.width - 46px;
+                text: "動作計測やトラブル切り分け用のログ設定を変更します。";
+            }
+
+            CheckItem {
+                x: 0px; y: 38px; width: parent.width;
+                checked <=> root.logging;
+                caption: "ログファイルを出力する";
+                toggled => { root.edited(); }
+            }
+            HintText {
+                x: 24px; y: 70px; width: parent.width - 24px;
+                text: "ログは自動で削除されません。不要になったファイルは手動で削除してください。";
+            }
+            HintText {
+                x: 24px; y: 102px; width: parent.width - 24px;
+                text: "保存先: 実行ファイルと同じフォルダーの data\\logs\\（既定オフ）";
+            }
+        }
+    }
+
+    // Footer bar
+    Rectangle {
+        x: 154px; y: parent.height - 53px; width: parent.width - 155px; height: 52px;
+        background: transparent;
+        Rectangle { x: 16px; y: 0px; width: parent.width - 32px; height: 1px; background: #383838; }
+
+        Text {
+            x: 16px; y: 4px; width: parent.width - 32px; height: 14px;
+            text: root.error-text != "" ? root.error-text : root.dirty ? "未適用の変更があります" : "";
+            color: root.error-text != "" ? #ffbf82 : #8fd196;
+            font-size: 11px;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+
+        ActionButton {
+            x: 16px; y: 18px; width: 92px;
+            caption: "既定に戻す";
+            hit => { root.reset-defaults(); }
+        }
+        ActionButton {
+            x: parent.width - 266px; y: 18px; width: 80px;
+            caption: "キャンセル";
+            hit => { root.cancel(); }
+        }
+        ActionButton {
+            x: parent.width - 180px; y: 18px; width: 80px;
+            caption: "適用";
+            primary: true;
+            active: root.dirty;
+            hit => { root.apply(); }
+        }
+        ActionButton {
+            x: parent.width - 94px; y: 18px; width: 78px;
+            caption: "OK";
+            hit => { root.ok(); }
+        }
+    }
+
+    // Output device dropdown overlay
+    if root.device-popup: Rectangle {
+        x: 1px; y: 29px; width: parent.width - 2px; height: parent.height - 30px;
+        TouchArea { clicked => { root.device-popup = false; } }
+        Rectangle {
+            x: 289px; y: 80px;
+            width: parent.width - 372px;
+            height: min(root.device-labels.length * 26px + 4px, parent.height - 96px);
+            background: #2f2f2f; border-width: 1px; border-color: #606060;
+            border-radius: 3px; clip: true;
+            Flickable {
+                content-height: root.device-labels.length * 26px + 4px;
+                for label[i] in root.device-labels: Rectangle {
+                    x: 2px; y: 2px + i * 26px; width: parent.width - 4px; height: 26px;
+                    border-radius: 2px;
+                    background: i == root.device-index ? #3e7a45 : darea.has-hover ? #404040 : transparent;
+                    Text {
+                        x: 8px; width: parent.width - 16px; height: parent.height;
+                        text: label;
+                        color: #ececec; font-size: 12px;
+                        vertical-alignment: center; overflow: elide;
+                    }
+                    darea := TouchArea {
+                        clicked => {
+                            if (root.device-index != i) {
+                                root.device-index = i;
+                                root.edited();
+                            }
+                            root.device-popup = false;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Outer frame border
+    Rectangle { border-width: 1px; border-color: #4a4a4a; }
+}

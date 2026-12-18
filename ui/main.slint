@@ -1,3 +1,5 @@
+export { SettingsWindow } from "settings.slint";
+
 component Label inherits Text {
     color: #dcdcdc;
     font-size: 11px;
@@ -316,7 +318,7 @@ export component Player inherits Window {
         menu == 1 ? [{name:playing ? "一時停止" : "再生",cmd:"play"},{name:"停止",cmd:"stop"},{name:"先頭へ戻る",cmd:"home"},{name:"速度を上げる    D",cmd:"faster"},{name:"速度を下げる    A",cmd:"slower"},{name:"等速に戻す      S",cmd:"normal"},{name:"ループ設定…",cmd:"loop-menu"}] :
         menu == 4 ? [{name:"始点 A を設定    I",cmd:"loop-a"},{name:"終点 B を設定    O",cmd:"loop-b"},{name:"ループ切替    L",cmd:"loop"},{name:"1曲ループ",cmd:"loop-track"},{name:"ループ解除    X",cmd:"loop-clear"}] :
         menu == 2 ? [{name:waves ? "波形を隠す    W" : "波形を表示    W",cmd:"waves"},{name:"拡大",cmd:"zoom-in"},{name:"縮小",cmd:"zoom-out"},{name:"曲全体を表示",cmd:"full"}] :
-        [{name:"ミュート切替    M",cmd:"mute"},{name:"出力機器…",cmd:"device-menu"},{name:"波形キャッシュをクリア",cmd:"clear-cache"},{name:root.logging ? "計測ログ: オン" : "計測ログ: オフ",cmd:"logging"},{name:"バージョン情報",cmd:"about"}];
+        [{name:"ミュート切替    M",cmd:"mute"},{name:"出力機器…",cmd:"device-menu"},{name:"設定…",cmd:"settings"},{name:"バージョン情報",cmd:"about"}];
     if menu >= 0: Rectangle {
         TouchArea {clicked => {root.menu = -1;}}
         if menu != 5: Rectangle {
