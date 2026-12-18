@@ -2,7 +2,7 @@
 
 Rusty Potato Player is a lightweight, portable music player for Windows x64. This Rust and Slint rewrite of [PotatoMusicPlayer](https://github.com/H-T-D-C/PotatoMusicPlayer) is designed for close listening to one track at a time.
 
-The prototype plays local WAV (PCM), MP3, FLAC, and Ogg Vorbis files in mono or stereo. It supports waveform zoom, seeking, single-track repeat, and playback from 0.25× to 2× with a corresponding change in pitch.
+The prototype plays local WAV (PCM), MP3, FLAC, and Ogg Vorbis files in mono or stereo. It supports waveform zoom, seeking, single-track repeat, A–B looping, and playback from 0.25× to 2× with a corresponding change in pitch.
 
 The player shows the track title and artist when available. If the title is missing, it keeps the file name. The average audio bitrate appears after the full waveform scan. Opening a track with the waveform hidden skips that scan.
 
@@ -21,8 +21,14 @@ cargo run --release -- "C:\Music\track.flac"
 | A / D, S | Decrease or increase speed, reset to 1× |
 | Up / Down, M | Adjust volume, toggle mute |
 | Ctrl + wheel over the waveform | Zoom around the center of the visible range |
-| L, W | Toggle single-track repeat, toggle the waveform |
+| Shift + drag on the main waveform | Set an A–B loop in either direction |
+| I, O | Mark A at the current position, then mark B and return to A |
+| L | Toggle the marked loop, or single-track repeat if no range is set |
+| X | Clear loop markers and turn repeat off |
+| W | Toggle the waveform |
+
+Loop controls are also available under **再生 → ループ設定**. While an A–B loop is active, seeks stay between A and the last frame before B. Home returns to A and End stops there. Opening a different file clears the range.
 
 The file picker skips adding tracks to Windows Recent Items. To diagnose slow file opening, turn on **その他 → 計測ログ** before opening a track. This optional setting is saved in `data/settings.toml` next to the executable. Timing logs are stored in `data/logs/` until you delete them.
 
-A–B looping, output device selection, playback preferences, and disk caching are planned. See the [design notes in Japanese](PLAN.md) and [resampling benchmark results](docs/resampling.md).
+Output device selection, playback preferences, and disk caching are planned. See the [design notes in Japanese](PLAN.md) and [resampling benchmark results](docs/resampling.md).

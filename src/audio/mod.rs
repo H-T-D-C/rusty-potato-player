@@ -2,6 +2,7 @@ pub mod decoder;
 mod output;
 mod resampler;
 
+use crate::playback::LoopRange;
 use decoder::{Info, Result, Source, Tags};
 use output::Output;
 use resampler::Converter;
@@ -17,6 +18,7 @@ pub enum Command {
         seek: Option<u64>,
         playing: bool,
         speed: f64,
+        range: Option<LoopRange>,
     },
     Volume(u32),
 }
@@ -50,6 +52,7 @@ struct Player {
     serial: u64,
     playing: bool,
     volume: u32,
+    range: Option<LoopRange>,
 }
 
 impl Player {
@@ -71,6 +74,7 @@ impl Player {
             serial: 0,
             playing: true,
             volume,
+            range: None,
         })
     }
 
@@ -79,14 +83,22 @@ impl Player {
         let consumed = self.written.saturating_sub(self.output.queued() as u64);
         let input =
             consumed as f64 * self.source.info.rate as f64 * self.speed / self.output.rate as f64;
-        (self.start + input.round() as u64).min(self.source.info.frames)
+        let frames = input.round() as u64;
+        match self.range {
+            Some(range) => range.advance(self.start, frames),
+            None => (self.start + frames).min(self.source.info.frames),
+        }
     }
 
     fn reset(&mut self, at: u64, speed: f64) -> Result<()> {
         self.output.set_playing(false);
         let at = at.min(self.source.info.frames - 1);
+        let at = self.range.map_or(at, |range| range.limit(at));
         self.source.seek(at)?;
         self.converter = Converter::new(self.source.info.rate, self.output.rate, speed)?;
+        if let Some(range) = self.range {
+            self.converter.set_loop(range, at);
+        }
         self.output.discard();
         self.start = at;
         self.speed = speed;
@@ -108,12 +120,13 @@ impl Player {
                 seek,
                 playing,
                 speed,
+                range,
             } => {
                 self.serial = serial;
-                if let Some(at) = seek {
+                if seek.is_some() || self.speed != speed || self.range != range {
+                    let at = seek.unwrap_or_else(|| self.position());
+                    self.range = range;
                     self.reset(at, speed)?;
-                } else if self.speed != speed {
-                    self.reset(self.position(), speed)?;
                 }
                 self.playing = playing;
                 self.output.set_playing(playing);
@@ -151,7 +164,7 @@ impl Player {
                         self.playing = false;
                         send(Event::SeekFailed {
                             serial: self.serial,
-                            frame: previous,
+                            frame: self.start,
                         });
                         continue;
                     }

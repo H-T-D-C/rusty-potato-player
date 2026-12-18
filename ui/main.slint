@@ -27,24 +27,33 @@ component Button inherits Rectangle {
 
 component DragBar inherits TouchArea {
     callback drag(float, bool);
+    callback select(float, float);
+    in property <bool> allow-selection;
+    in-out property <bool> selecting;
+    out property <float> anchor;
     in property <length> inset: 0px;
-    private property <float> fraction: clamp((self.mouse-x - inset) / (self.width - 2 * inset), 0, 1);
+    out property <float> fraction: clamp((self.mouse-x - inset) / (self.width - 2 * inset), 0, 1);
     pointer-event(e) => {
         if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
-            self.drag(self.fraction, false);
+            self.selecting = self.allow-selection && e.modifiers.shift;
+            if (self.selecting) { self.anchor = self.fraction; }
+            else { self.drag(self.fraction, false); }
         }
         if ((e.button == PointerEventButton.left && e.kind == PointerEventKind.up) || e.kind == PointerEventKind.cancel) {
-            self.drag(self.fraction, true);
+            if (self.selecting) {
+                self.selecting = false;
+                if (e.kind == PointerEventKind.up) { self.select(self.anchor, self.fraction); }
+            } else { self.drag(self.fraction, true); }
         }
     }
-    moved => { if (self.pressed) { self.drag(self.fraction, false); } }
+    moved => { if (self.pressed && !self.selecting) { self.drag(self.fraction, false); } }
 }
 
 export component Player inherits Window {
     title: "Rusty Potato Player";
     icon: @image-url("../assets/icons/potato.png");
     preferred-width: 900px;
-    preferred-height: 400px;
+    preferred-height: 230px;
     min-width: 500px;
     min-height: 230px;
     no-frame: true;
@@ -66,6 +75,11 @@ export component Player inherits Window {
     in property <bool> playing;
     in property <bool> muted;
     in property <bool> looping;
+    in property <bool> range-active;
+    in property <float> loop-a: -1;
+    in property <float> loop-b: -1;
+    in property <string> loop-info;
+    in-out property <bool> selecting;
     in property <int> volume: 80;
     in property <float> position;
     in property <float> start;
@@ -80,6 +94,7 @@ export component Player inherits Window {
     private property <bool> percent;
     callback action(string);
     callback scrub(float, bool);
+    callback select-range(float, float);
     callback gain(float);
     callback scroll(int, bool);
     callback refresh();
@@ -100,6 +115,9 @@ export component Player inherits Window {
             if (e.text == "m") {root.action("mute"); return accept;}
             if (e.text == "w") {root.action("waves"); return accept;}
             if (e.text == "l") {root.action("loop"); return accept;}
+            if (e.text == "i") {root.action("loop-a"); return accept;}
+            if (e.text == "o") {root.action("loop-b"); return accept;}
+            if (e.text == "x") {root.action("loop-clear"); return accept;}
             if (e.text == "a") {root.action("slower"); return accept;}
             if (e.text == "d") {root.action("faster"); return accept;}
             if (e.text == "s") {root.action("normal"); return accept;}
@@ -149,12 +167,25 @@ export component Player inherits Window {
         x: root.side; y: 67px; width: root.plot-width; height: 56px;
         background: #252525; clip: true;
         Image {width: parent.width; height: parent.height; source: root.waveform; image-fit: fill;}
+        if root.selecting || root.loop-a >= 0: Rectangle {
+            private property <float> a: root.selecting ? min(wave-drag.anchor, wave-drag.fraction) : (root.loop-a - root.start) / root.span;
+            private property <float> b: root.selecting ? max(wave-drag.anchor, wave-drag.fraction) : (root.loop-b - root.start) / root.span;
+            private property <color> accent: root.selecting || root.range-active || root.loop-b < 0 ? #ffbf64 : #a3a3a3;
+            x: self.a * parent.width;
+            width: max(2px, (self.b - self.a) * parent.width);
+            background: root.range-active || root.selecting ? #ffbf6428 : transparent;
+            Rectangle { x: 0px; width: 2px; background: parent.accent; }
+            Rectangle { x: parent.width - 2px; width: 2px; background: parent.accent; }
+        }
         if root.ready && root.position >= root.start && root.position <= root.start + root.span: Rectangle {
             width: 1px; background: white; x: (parent.width - 1px) * (root.position - root.start) / root.span;
         }
         Label {text: root.wave-status; color: #aaa; horizontal-alignment: center;}
-        DragBar {
+        wave-drag := DragBar {
             enabled: root.ready;
+            allow-selection: true;
+            selecting <=> root.selecting;
+            select(a, b) => { root.select-range(root.start + a * root.span, root.start + b * root.span); }
             drag(p, done) => { root.scrub(root.start + p * root.span, done); }
             scroll-event(e) => {
                 root.scroll(e.delta-y > 0px ? 1 : -1, e.modifiers.control);
@@ -175,6 +206,11 @@ export component Player inherits Window {
         Rectangle {
             x: root.side; width: root.plot-width;
             Rectangle {y: 8px; height: 4px; x: 5px; width: parent.width - 10px; background: root.ready ? #ddd : #525252;}
+            if root.loop-a >= 0: Rectangle {
+                x: 5px + root.loop-a * (parent.width - 10px); y: 8px; height: 4px;
+                width: max(2px, (root.loop-b - root.loop-a) * (parent.width - 10px));
+                background: root.range-active || root.loop-b < 0 ? #ffbf64 : #999;
+            }
             Rectangle {x: (parent.width - 10px) * root.position; y: 1px; width: 10px; height: 18px; background: root.ready ? #eee : #888; border-width: 1px; border-color: #888;}
             DragBar {inset: 5px; enabled: root.ready; drag(p, done) => {root.scrub(p,done);}}
         }
@@ -193,7 +229,9 @@ export component Player inherits Window {
     }
     Label {
         x: 9px; y: seek.y + (root.waves ? 42px : 28px); width: root.width - 18px;
-        height: 18px; color: #ffbf82; text: root.notice;
+        height: 18px; color: root.notice != "" || root.range-active || root.loop-b < 0 ? #ffbf82 : #aaa;
+        text: root.notice != "" ? root.notice : root.loop-info;
+        horizontal-alignment: root.notice != "" ? left : center;
     }
     Rectangle {
         y: parent.height - 32px; height: 28px;
@@ -206,7 +244,7 @@ export component Player inherits Window {
         Button { x: parent.width / 2 - 55px; width: 45px; caption: root.speed-label; hit => {root.action("normal");}
             TouchArea {scroll-event(e) => {root.action(e.delta-y > 0px ? "faster" : "slower"); return accept;} clicked => {root.action("normal");}}
         }
-        Button { x: parent.width / 2 - 10px; width: 70px; caption: root.looping ? "ループ: 1曲" : "ループ: オフ"; hit => {root.action("loop");} }
+        Button { x: parent.width / 2 - 10px; width: 70px; caption: root.range-active ? "ループ: A–B" : root.looping ? "ループ: 1曲" : "ループ: オフ"; hit => {root.action("loop");} }
         Rectangle {
             x: parent.width - 137px; width: 127px;
             Image {x: 0px; y: 6px; width: 16px; height: 16px; source: root.muted || root.volume == 0 ? @image-url("../assets/icons/speaker_dark_0.png") : root.volume <= 50 ? @image-url("../assets/icons/speaker_dark_1.png") : @image-url("../assets/icons/speaker_dark_2.png");}
@@ -223,19 +261,23 @@ export component Player inherits Window {
     }
     private property <[{name:string, cmd:string}]> items:
         menu == 0 ? [{name:"開く…       Ctrl+O",cmd:"open"},{name:"終了",cmd:"exit"}] :
-        menu == 1 ? [{name:playing ? "一時停止" : "再生",cmd:"play"},{name:"停止",cmd:"stop"},{name:"先頭へ戻る",cmd:"home"},{name:"速度を上げる    D",cmd:"faster"},{name:"速度を下げる    A",cmd:"slower"},{name:"等速に戻す      S",cmd:"normal"},{name:"1曲ループ切替   L",cmd:"loop"}] :
+        menu == 1 ? [{name:playing ? "一時停止" : "再生",cmd:"play"},{name:"停止",cmd:"stop"},{name:"先頭へ戻る",cmd:"home"},{name:"速度を上げる    D",cmd:"faster"},{name:"速度を下げる    A",cmd:"slower"},{name:"等速に戻す      S",cmd:"normal"},{name:"ループ設定…",cmd:"loop-menu"}] :
+        menu == 4 ? [{name:"始点 A を設定    I",cmd:"loop-a"},{name:"終点 B を設定    O",cmd:"loop-b"},{name:"ループ切替    L",cmd:"loop"},{name:"1曲ループ",cmd:"loop-track"},{name:"ループ解除    X",cmd:"loop-clear"}] :
         menu == 2 ? [{name:waves ? "波形を隠す    W" : "波形を表示    W",cmd:"waves"},{name:"拡大",cmd:"zoom-in"},{name:"縮小",cmd:"zoom-out"},{name:"曲全体を表示",cmd:"full"}] :
         [{name:"ミュート切替    M",cmd:"mute"},{name:root.logging ? "計測ログ: オン" : "計測ログ: オフ",cmd:"logging"},{name:"バージョン情報",cmd:"about"}];
     if menu >= 0: Rectangle {
         TouchArea {clicked => {root.menu = -1;}}
         Rectangle {
-            x: root.menu == 0 ? 32px : 48px + root.menu * 43px;
+            x: root.menu == 0 ? 32px : root.menu == 4 ? 91px : 48px + root.menu * 43px;
             y: 27px; width: 150px; height: root.items.length * 27px + 4px;
             background: #303030; border-width: 1px; border-color: #505050;
             for item[i] in root.items: Button {
                 x: 2px; width: parent.width - 4px; y: 2px + i * 27px; height: 27px;
                 caption: item.name;
-                hit => {root.menu = -1; root.action(item.cmd);}
+                hit => {
+                    if (item.cmd == "loop-menu") {root.menu = 4;}
+                    else {root.menu = -1; root.action(item.cmd);}
+                }
             }
         }
     }

@@ -194,10 +194,15 @@ impl Source {
 mod tests {
     use super::*;
     use crate::audio::resampler::Converter;
+    use crate::playback::LoopRange;
     use std::io::Cursor;
 
     fn wav_bytes() -> Vec<u8> {
-        let size = 2401u32 * 2;
+        ramp(2401)
+    }
+
+    fn ramp(frames: i16) -> Vec<u8> {
+        let size = frames as u32 * 2;
         let mut bytes = b"RIFF".to_vec();
         bytes.extend((36 + size).to_le_bytes());
         bytes.extend(b"WAVEfmt ");
@@ -208,10 +213,59 @@ mod tests {
         bytes.extend([2, 0, 16, 0]);
         bytes.extend(b"data");
         bytes.extend(size.to_le_bytes());
-        for value in 0i16..2401 {
+        for value in 0i16..frames {
             bytes.extend(value.to_le_bytes());
         }
         bytes
+    }
+
+    #[test]
+    fn loop_repeats_exact_samples_across_packet_and_block_boundaries() {
+        for (a, b, at) in [
+            (12, 13, 12),
+            (1149, 1327, 1326),
+            (333, 9999, 500),
+            (2400, 11000, 2400),
+        ] {
+            let data =
+                MediaSourceStream::new(Box::new(Cursor::new(ramp(11000))), Default::default());
+            let mut source = Source::probe(data, &Hint::new(), None).unwrap();
+            let range = LoopRange::new(a, b, source.info.frames).unwrap();
+            let mut converter = Converter::new(48000, 48000, 1.).unwrap();
+            source.seek(at).unwrap();
+            converter.set_loop(range, at);
+            let mut expected = at;
+            for _ in 0..25 {
+                let block = converter.next(&mut source).unwrap();
+                assert!(!block.is_empty());
+                for &pair in block.as_chunks::<2>().0 {
+                    assert_eq!(pair, [expected as f32 / 32768.; 2]);
+                    expected = if expected + 1 == b { a } else { expected + 1 };
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn resampled_loop_never_reads_outside_audio_into_the_filter() {
+        // Only the loop is silent. Neither side should bleed into any output sample.
+        let mut bytes = wav_bytes();
+        bytes[44 + 1111 * 2..44 + 1277 * 2].fill(0);
+        for speed in [0.25, 1., 2.] {
+            let data =
+                MediaSourceStream::new(Box::new(Cursor::new(bytes.clone())), Default::default());
+            let mut source = Source::probe(data, &Hint::new(), None).unwrap();
+            let mut converter = Converter::new(48000, 44100, speed).unwrap();
+            source.seek(1111).unwrap();
+            converter.set_loop(
+                LoopRange::new(1111, 1277, source.info.frames).unwrap(),
+                1111,
+            );
+            for _ in 0..4 {
+                let block = converter.next(&mut source).unwrap();
+                assert!(!block.is_empty() && block.iter().all(|sample| *sample == 0.));
+            }
+        }
     }
 
     fn mono_wav() -> Source {

@@ -1,8 +1,17 @@
 use super::decoder::{Result, Source};
+use crate::playback::LoopRange;
 use audioadapter_buffers::direct::InterleavedSlice;
 use rubato::{Async, FixedAsync, Resampler, SincInterpolationParameters, SincInterpolationType};
 
 const BLOCK: usize = 1024;
+
+// Fold at B before resampling so even the sinc filter never sees audio past B.
+struct LoopInput {
+    range: LoopRange,
+    cursor: u64,
+    // A short loop can wrap many times per output block. Save at most 64 KiB.
+    cycle: Vec<f32>,
+}
 
 pub struct Converter {
     filter: Option<Async<f32>>,
@@ -13,6 +22,7 @@ pub struct Converter {
     emitted: u64,
     delay: usize,
     ended: bool,
+    repeat: Option<LoopInput>,
 }
 
 impl Converter {
@@ -47,23 +57,65 @@ impl Converter {
             emitted: 0,
             delay,
             ended: false,
+            repeat: None,
         })
+    }
+
+    pub fn set_loop(&mut self, range: LoopRange, cursor: u64) {
+        self.repeat = Some(LoopInput {
+            range,
+            cursor,
+            cycle: Vec::new(),
+        });
+    }
+
+    fn fill(&mut self, source: &mut Source) -> Result<()> {
+        let channels = source.info.channels;
+        if let Some(input) = &mut self.repeat
+            && input.cursor == input.range.end
+        {
+            if !input.cycle.is_empty() {
+                self.pending.extend_from_slice(&input.cycle);
+                self.input_frames += (input.cycle.len() / 2) as u64;
+                return Ok(());
+            }
+            source.seek(input.range.start)?;
+            input.cursor = input.range.start;
+        }
+        let Some(mut samples) = source.next()? else {
+            if self.repeat.is_some() {
+                return Err("ループ終点まで読み込めませんでした".into());
+            }
+            self.ended = true;
+            return Ok(());
+        };
+        if let Some(input) = &self.repeat {
+            let n = (samples.len() / channels).min((input.range.end - input.cursor) as usize);
+            samples = &samples[..n * channels];
+        }
+        let offset = self.pending.len();
+        if channels == 1 {
+            self.pending.extend(samples.iter().flat_map(|&x| [x, x]));
+        } else {
+            self.pending.extend_from_slice(samples);
+        }
+        let frames = (samples.len() / channels) as u64;
+        if let Some(input) = &mut self.repeat {
+            if input.range.end - input.range.start <= 8192
+                && (input.cursor == input.range.start || !input.cycle.is_empty())
+            {
+                input.cycle.extend_from_slice(&self.pending[offset..]);
+            }
+            input.cursor += frames;
+        }
+        self.input_frames += frames;
+        Ok(())
     }
 
     pub fn next(&mut self, source: &mut Source) -> Result<&[f32]> {
         loop {
             while !self.ended && self.pending.len() < BLOCK * 2 {
-                let channels = source.info.channels;
-                let Some(samples) = source.next()? else {
-                    self.ended = true;
-                    break;
-                };
-                self.input_frames += (samples.len() / channels) as u64;
-                if channels == 1 {
-                    self.pending.extend(samples.iter().flat_map(|&x| [x, x]));
-                } else {
-                    self.pending.extend_from_slice(samples);
-                }
+                self.fill(source)?;
             }
             // Flush the Sinc delay, but never play the zero padding of the last block.
             let total = (self.input_frames as f64 * self.ratio).round() as u64;

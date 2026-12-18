@@ -3,7 +3,7 @@ use crate::{
     audio::{self, Command, Event, decoder::Info},
     dialog::{self, AUDIO_EXTENSIONS},
     logger::Logger,
-    playback::{Transport, time},
+    playback::{LoopRange, Repeat, Transport, time},
     settings,
     waveform::{self, Images, View},
 };
@@ -56,6 +56,7 @@ struct App {
     workers: Vec<JoinHandle<()>>,
     info: Option<Info>,
     state: Transport,
+    repeat: Repeat,
     view: View,
     speed: i32,
     logger: Option<Logger>,
@@ -136,6 +137,10 @@ impl App {
         self.track += 1;
         self.mark(origin, self.opened);
         self.info = None;
+        if self.repeat != Repeat::Track {
+            self.repeat = Repeat::Off;
+        }
+        self.show_repeat(ui);
         self.path = path.clone();
         self.state = Transport {
             playing: true,
@@ -282,7 +287,9 @@ impl App {
                     ended,
                 } => {
                     let prev = ui.get_position();
-                    let follow = prev >= ui.get_start() && prev < ui.get_start() + ui.get_span();
+                    let follow = !ui.get_selecting()
+                        && prev >= ui.get_start()
+                        && prev < ui.get_start() + ui.get_span();
                     if !self.state.update(serial, frame, ended) {
                         return;
                     }
@@ -290,7 +297,7 @@ impl App {
                         self.audio_started = true;
                         self.mark("first_output_progress", when);
                     }
-                    if ended && ui.get_looping() {
+                    if ended && self.repeat == Repeat::Track {
                         self.transport(ui, Some(0), true);
                     } else {
                         ui.set_playing(self.state.playing);
@@ -366,6 +373,7 @@ impl App {
         if !ui.get_ready() {
             return;
         }
+        let seek = seek.map(|at| self.repeat.limit(at));
         self.state.request(seek, playing);
         ui.set_playing(playing);
         if let Some(at) = seek {
@@ -376,6 +384,7 @@ impl App {
             seek,
             playing,
             speed: self.speed as f64 / 100.,
+            range: self.repeat.active(),
         });
     }
 
@@ -384,6 +393,7 @@ impl App {
             return;
         };
         let at = ((fraction as f64 * info.frames as f64).round() as u64).min(info.frames - 1);
+        let at = self.repeat.limit(at);
         if done {
             if self.state.scrubbing {
                 self.transport(ui, Some(at), self.state.playing);
@@ -396,9 +406,65 @@ impl App {
                     seek: None,
                     playing: false,
                     speed: self.speed as f64 / 100.,
+                    range: self.repeat.active(),
                 });
             }
             self.display(ui, at, false);
+        }
+    }
+
+    fn show_repeat(&self, ui: &Player) {
+        let (a, b) = match self.repeat {
+            Repeat::Start(a) => (Some(a), None),
+            Repeat::Range(range, _) => (Some(range.start), Some(range.end)),
+            _ => (None, None),
+        };
+        let fraction = |frame: Option<u64>| match (frame, self.info) {
+            (Some(f), Some(info)) => (f as f64 / info.frames as f64) as f32,
+            _ => -1.,
+        };
+        ui.set_loop_a(fraction(a));
+        ui.set_loop_b(fraction(b));
+        ui.set_looping(self.repeat == Repeat::Track);
+        ui.set_range_active(self.repeat.active().is_some());
+        let mut label = String::new();
+        if let (Some(start), Some(info)) = (a, self.info) {
+            let stamp = |f: u64| {
+                let rate = info.rate as u64;
+                format!(
+                    "{}.{:03}",
+                    time(f / rate, ui.get_long_track()),
+                    (f % rate) * 1000 / rate
+                )
+            };
+            label = match b {
+                Some(end) => format!(
+                    "A  {}    B  {}      L  切替    X  解除",
+                    stamp(start),
+                    stamp(end)
+                ),
+                None => format!("A  {}      O  終点を設定    X  解除", stamp(start)),
+            };
+        }
+        ui.set_loop_info(label.into());
+    }
+
+    fn set_repeat(&mut self, ui: &Player, repeat: Repeat) {
+        let previous = self.repeat.active();
+        self.repeat = repeat;
+        self.show_repeat(ui);
+        if previous != repeat.active() || repeat.active().is_some() {
+            let start = repeat.active().map(|r| r.start);
+            self.transport(ui, start, self.state.playing);
+        }
+    }
+
+    fn select_range(&mut self, ui: &Player, from: f32, to: f32) {
+        let Some(info) = self.info else { return };
+        let frame = |p: f32| (p.clamp(0., 1.) as f64 * info.frames as f64).round() as u64;
+        if let Some(range) = LoopRange::new(frame(from.min(to)), frame(from.max(to)), info.frames) {
+            ui.set_notice("".into());
+            self.set_repeat(ui, Repeat::Range(range, true));
         }
     }
 
@@ -419,7 +485,34 @@ impl App {
                     self.transport(ui, Some(target), playing);
                 }
             }
-            "loop" => ui.set_looping(!ui.get_looping()),
+            "loop" => self.set_repeat(ui, self.repeat.toggle()),
+            "loop-track" => self.set_repeat(ui, Repeat::Track),
+            "loop-clear" => {
+                ui.set_notice("".into());
+                self.set_repeat(ui, Repeat::Off);
+            }
+            "loop-a" | "loop-b" if ui.get_ready() && !self.state.scrubbing => {
+                let Some(info) = self.info else { return };
+                let frame = self.state.frame;
+                ui.set_notice("".into());
+                if cmd == "loop-a" {
+                    self.set_repeat(ui, Repeat::Start(frame.min(info.frames - 1)));
+                } else {
+                    let start = match self.repeat {
+                        Repeat::Start(a) => a,
+                        Repeat::Range(range, _) => range.start,
+                        _ => {
+                            ui.set_notice("先に I で始点 A を設定してください".into());
+                            return;
+                        }
+                    };
+                    if let Some(range) = LoopRange::new(start, frame, info.frames) {
+                        self.set_repeat(ui, Repeat::Range(range, true));
+                    } else {
+                        ui.set_notice("終点 B は始点 A より後に設定してください".into());
+                    }
+                }
+            }
             "volume-up" | "volume-down" | "louder" | "quieter" | "mute" => {
                 if cmd == "mute" {
                     ui.set_muted(!ui.get_muted());
@@ -492,6 +585,7 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
         workers: vec![],
         info: None,
         state: Transport::default(),
+        repeat: Repeat::Off,
         view: View::default(),
         speed: 100,
         logger: None,
@@ -560,6 +654,13 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
     ui.on_scrub(move |pos, done| {
         if let Some(ui) = weak.upgrade() {
             state.borrow_mut().scrub(&ui, pos, done);
+        }
+    });
+    let state = app.clone();
+    let weak = ui.as_weak();
+    ui.on_select_range(move |from, to| {
+        if let Some(ui) = weak.upgrade() {
+            state.borrow_mut().select_range(&ui, from, to);
         }
     });
     let weak = ui.as_weak();
