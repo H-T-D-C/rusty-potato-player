@@ -80,6 +80,7 @@ export component Player inherits Window {
     in property <float> loop-b: -1;
     in property <string> loop-info;
     in-out property <bool> selecting;
+    in-out property <bool> panning;
     in property <int> volume: 80;
     in property <float> position;
     in property <float> start;
@@ -95,6 +96,7 @@ export component Player inherits Window {
     callback action(string);
     callback scrub(float, bool);
     callback select-range(float, float);
+    callback minimap-drag(int, float, int);
     callback gain(float);
     callback scroll(int, bool);
     callback refresh();
@@ -217,15 +219,58 @@ export component Player inherits Window {
     }
     if waves: Rectangle {
         x: root.side; y: 147px; width: root.plot-width; height: 16px; background: #3c3c3c;
+        private property <length> vis-w: max(16px, root.span * self.width);
+        private property <length> vis-x: clamp(root.start * self.width, 0px, self.width - self.vis-w);
         Image {width: parent.width; height: parent.height; source: root.overview; image-fit: fill;}
         if root.ready: Rectangle {
-            x: root.start * parent.width; width: root.span * parent.width;
+            x: parent.vis-x; width: parent.vis-w;
             background: #46643c45; border-width: 1px; border-color: #64c864; clip: true;
             Rectangle {x: 0px; width: 8px; background: #64c864;}
             Rectangle {width: 8px; x: parent.width - 8px; background: #64c864;}
         }
         if root.ready: Rectangle {x: (parent.width - 1px) * root.position; width: 1px; background: #fff;}
-        DragBar {enabled: root.ready; drag(p,done) => {root.scrub(p,done);}}
+        TouchArea {
+            enabled: root.ready;
+            private property <int> mode: 0;
+            private property <float> fraction: clamp(self.mouse-x / self.width, 0, 1);
+            private property <int> hover-mode:
+                self.mouse-x >= parent.vis-x && self.mouse-x < parent.vis-x + 8px ? 1 :
+                self.mouse-x >= parent.vis-x + parent.vis-w - 8px && self.mouse-x <= parent.vis-x + parent.vis-w ? 2 :
+                self.mouse-x >= parent.vis-x + 8px && self.mouse-x < parent.vis-x + parent.vis-w - 8px && root.span < 0.999999 ? 3 : 0;
+            mouse-cursor:
+                (self.pressed ? self.mode : self.hover-mode) == 1 || (self.pressed ? self.mode : self.hover-mode) == 2 ? ew-resize :
+                self.pressed && self.mode == 3 ? grabbing :
+                !self.pressed && self.hover-mode == 3 ? grab : default;
+            pointer-event(e) => {
+                if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                    self.mode = self.hover-mode;
+                    if (self.mode == 0) {
+                        root.scrub(self.fraction, false);
+                    } else {
+                        root.panning = true;
+                        root.minimap-drag(self.mode, self.fraction, 0);
+                    }
+                }
+                if ((e.button == PointerEventButton.left && e.kind == PointerEventKind.up) || e.kind == PointerEventKind.cancel) {
+                    if (self.mode == 0) {
+                        root.scrub(self.fraction, true);
+                    } else {
+                        root.minimap-drag(self.mode, self.fraction, 2);
+                        root.panning = false;
+                        self.mode = 0;
+                    }
+                }
+            }
+            moved => {
+                if (self.pressed) {
+                    if (self.mode == 0) {
+                        root.scrub(self.fraction, false);
+                    } else {
+                        root.minimap-drag(self.mode, self.fraction, 1);
+                    }
+                }
+            }
+        }
     }
     Label {
         x: 9px; y: seek.y + (root.waves ? 42px : 28px); width: root.width - 18px;

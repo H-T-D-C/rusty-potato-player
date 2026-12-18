@@ -58,6 +58,7 @@ struct App {
     state: Transport,
     repeat: Repeat,
     view: View,
+    minimap_anchor: Option<(i32, f64, f64, f64)>,
     speed: i32,
     saved_settings: Settings,
     settings_broken: bool,
@@ -160,6 +161,8 @@ impl App {
             ..Default::default()
         };
         self.view = View::default();
+        self.minimap_anchor = None;
+        ui.set_panning(false);
         ui.set_start(0.);
         ui.set_span(1.);
         ui.set_track(
@@ -301,6 +304,7 @@ impl App {
                 } => {
                     let prev = ui.get_position();
                     let follow = !ui.get_selecting()
+                        && !ui.get_panning()
                         && prev >= ui.get_start()
                         && prev < ui.get_start() + ui.get_span();
                     if !self.state.update(serial, frame, ended) {
@@ -481,6 +485,45 @@ impl App {
         }
     }
 
+    fn minimap_drag(&mut self, ui: &Player, mode: i32, pos: f32, phase: i32) {
+        let Some(info) = self.info else {
+            self.minimap_anchor = None;
+            return;
+        };
+        let p = pos.clamp(0., 1.) as f64;
+        match phase {
+            0 => {
+                self.minimap_anchor = Some((mode, self.view.start, self.view.span, p));
+            }
+            1 => {
+                let Some((anchor_mode, anchor_start, anchor_span, anchor_pos)) =
+                    self.minimap_anchor
+                else {
+                    return;
+                };
+                let seconds = info.frames as f64 / info.rate as f64;
+                let delta = p - anchor_pos;
+                let prev = self.view;
+                match anchor_mode {
+                    1 => self
+                        .view
+                        .resize_left_from(anchor_start, anchor_span, delta, seconds),
+                    2 => self
+                        .view
+                        .resize_right_from(anchor_start, anchor_span, delta, seconds),
+                    3 => self.view.pan_from(anchor_start, anchor_span, delta),
+                    _ => return,
+                }
+                if self.view != prev {
+                    self.refresh(ui);
+                }
+            }
+            _ => {
+                self.minimap_anchor = None;
+            }
+        }
+    }
+
     fn action(&mut self, ui: &Player, cmd: &str) {
         let playing = self.state.playing;
         match cmd {
@@ -612,6 +655,7 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
         state: Transport::default(),
         repeat: initial_repeat,
         view: View::default(),
+        minimap_anchor: None,
         speed: initial.speed,
         saved_settings: initial,
         settings_broken: loaded.syntax_error,
@@ -694,6 +738,13 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
     ui.on_select_range(move |from, to| {
         if let Some(ui) = weak.upgrade() {
             state.borrow_mut().select_range(&ui, from, to);
+        }
+    });
+    let state = app.clone();
+    let weak = ui.as_weak();
+    ui.on_minimap_drag(move |mode, pos, phase| {
+        if let Some(ui) = weak.upgrade() {
+            state.borrow_mut().minimap_drag(&ui, mode, pos, phase);
         }
     });
     let weak = ui.as_weak();

@@ -24,10 +24,52 @@ impl Default for View {
 }
 
 impl View {
+    fn min_span(seconds: f64) -> f64 {
+        if seconds.is_finite() && seconds > 0. {
+            (1. / seconds).min(1.)
+        } else {
+            1.
+        }
+    }
+
     pub fn zoom(&mut self, factor: f64, seconds: f64) {
-        let span = (self.span * factor).clamp((1. / seconds).min(1.), 1.);
+        let span = (self.span * factor).clamp(Self::min_span(seconds), 1.);
         self.start = (self.start + (self.span - span) * 0.5).clamp(0., 1. - span);
         self.span = span;
+    }
+
+    pub fn pan_from(&mut self, anchor_start: f64, anchor_span: f64, delta: f64) {
+        let span = anchor_span.clamp(0., 1.);
+        self.span = span;
+        self.start = (anchor_start + delta).clamp(0., (1. - span).max(0.));
+    }
+
+    pub fn resize_left_from(
+        &mut self,
+        anchor_start: f64,
+        anchor_span: f64,
+        delta: f64,
+        seconds: f64,
+    ) {
+        let min_span = Self::min_span(seconds);
+        let end = (anchor_start + anchor_span).clamp(min_span, 1.);
+        let start = (anchor_start + delta).clamp(0., (end - min_span).max(0.));
+        self.start = start;
+        self.span = (end - start).clamp(min_span, 1. - start);
+    }
+
+    pub fn resize_right_from(
+        &mut self,
+        anchor_start: f64,
+        anchor_span: f64,
+        delta: f64,
+        seconds: f64,
+    ) {
+        let min_span = Self::min_span(seconds);
+        let start = anchor_start.clamp(0., (1. - min_span).max(0.));
+        let end = (anchor_start + anchor_span + delta).clamp((start + min_span).min(1.), 1.);
+        self.start = start;
+        self.span = (end - start).clamp(min_span, 1. - start);
     }
 
     pub fn follow(&mut self, position: f64) {
@@ -309,5 +351,50 @@ mod tests {
         view.span = 20. / 95.;
         view.follow(80. / 95.);
         assert!((view.start * 95. - 75.).abs() < 1e-8);
+    }
+
+    #[test]
+    fn minimap_handles_respect_track_bounds_and_min_span() {
+        let mut view = View::default();
+
+        // Left handle keeps the right edge fixed at 40s (0.4).
+        view.resize_left_from(0.2, 0.2, -0.5, 100.);
+        assert!((view.start - 0.0).abs() < 1e-8);
+        assert!((view.span - 0.4).abs() < 1e-8);
+
+        view.resize_left_from(0.2, 0.2, 0.5, 100.);
+        assert!((view.start - 0.39).abs() < 1e-8);
+        assert!((view.span - 0.01).abs() < 1e-8);
+
+        // Right handle keeps the left edge fixed at 20s (0.2).
+        view.resize_right_from(0.2, 0.2, 0.9, 100.);
+        assert!((view.start - 0.2).abs() < 1e-8);
+        assert!((view.span - 0.8).abs() < 1e-8);
+
+        view.resize_right_from(0.2, 0.2, -0.5, 100.);
+        assert!((view.start - 0.2).abs() < 1e-8);
+        assert!((view.span - 0.01).abs() < 1e-8);
+
+        // Short tracks (< 1s) stay at full track span.
+        view.resize_left_from(0., 1., 0.5, 0.5);
+        assert!((view.start - 0.0).abs() < 1e-8);
+        assert!((view.span - 1.0).abs() < 1e-8);
+    }
+
+    #[test]
+    fn minimap_pan_preserves_span_and_clamps_to_track() {
+        let mut view = View::default();
+
+        view.pan_from(0.2, 0.2, 0.3);
+        assert!((view.start - 0.5).abs() < 1e-8);
+        assert!((view.span - 0.2).abs() < 1e-8);
+
+        view.pan_from(0.2, 0.2, 0.9);
+        assert!((view.start - 0.8).abs() < 1e-8);
+        assert!((view.span - 0.2).abs() < 1e-8);
+
+        view.pan_from(0.2, 0.2, -0.5);
+        assert!((view.start - 0.0).abs() < 1e-8);
+        assert!((view.span - 0.2).abs() < 1e-8);
     }
 }

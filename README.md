@@ -21,6 +21,7 @@ cargo run --release -- "C:\Music\track.flac"
 | A / D, S | Decrease or increase speed, reset to 1× |
 | Up / Down, M | Adjust volume, toggle mute |
 | Ctrl + wheel over the waveform | Zoom around the center of the visible range |
+| Drag minimap handles / frame | Resize or pan the visible range (drag outside the frame to seek) |
 | Shift + drag on the main waveform | Set an A–B loop in either direction |
 | I, O | Mark A at the current position, then mark B and return to A |
 | L | Toggle the marked loop, or single-track repeat if no range is set |
