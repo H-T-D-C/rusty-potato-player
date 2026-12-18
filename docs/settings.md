@@ -49,7 +49,7 @@
 
 ## 設定ファイルの例
 
-[TOML](https://toml.io/en/v1.0.0) では `[playback]` などの見出しで項目をグループ化する。下記は一部の項目の記述例。ログの既定値はオフ。キー名とキャッシュ保存のしきい値は仮案。
+[TOML](https://toml.io/en/v1.0.0) では `[playback]` などの見出しで項目をグループ化する。現在の試作では `playback.volume_percent`・`playback.muted`・`playback.speed`・`playback.loop_track`・`waveform.visible` を起動時に復元し、変更があった項目だけを終了時に保存する。`logging.enabled` は切り替え時に保存する。`output_device` と `cache_threshold_seconds` は今後の実装対象。
 
 ```toml
 [audio]
@@ -58,7 +58,9 @@ output_device = "default"  # Windows の既定。機器指定時は選択した�
 [playback]
 # 起動時の音量（%）
 volume_percent = 80
+muted = false
 speed = 1.0  # 再生速度（0.25〜2.0倍）
+loop_track = false  # 1曲ループ。範囲ループ（A〜B）は保存しない
 
 [waveform]
 visible = true

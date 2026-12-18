@@ -4,7 +4,7 @@ use crate::{
     dialog::{self, AUDIO_EXTENSIONS},
     logger::Logger,
     playback::{LoopRange, Repeat, Transport, time},
-    settings,
+    settings::{self, Settings},
     waveform::{self, Images, View},
 };
 use slint::{
@@ -59,6 +59,8 @@ struct App {
     repeat: Repeat,
     view: View,
     speed: i32,
+    saved_settings: Settings,
+    settings_broken: bool,
     logger: Option<Logger>,
     opened: Instant,
     audio_started: bool,
@@ -81,6 +83,17 @@ fn volume(ui: &Player) -> u32 {
 }
 
 impl App {
+    fn current_settings(&self, ui: &Player) -> Settings {
+        Settings {
+            volume: ui.get_volume(),
+            muted: ui.get_muted(),
+            speed: self.speed,
+            loop_track: self.repeat == Repeat::Track,
+            waves: ui.get_waves(),
+            logging: ui.get_logging(),
+        }
+    }
+
     fn mark(&self, stage: &'static str, when: Instant) {
         if let Some(log) = &self.logger {
             log.mark(self.track, stage, self.opened, when);
@@ -574,6 +587,18 @@ impl App {
 
 pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
     let ui = Player::new()?;
+    let loaded = settings::load();
+    let initial = loaded.settings;
+    let initial_repeat = if initial.loop_track {
+        Repeat::Track
+    } else {
+        Repeat::Off
+    };
+    ui.set_volume(initial.volume);
+    ui.set_muted(initial.muted);
+    ui.set_speed_label(format!("{:.2}x", initial.speed as f64 / 100.).into());
+    ui.set_waves(initial.waves);
+
     let (updates, rx) = mpsc::channel();
     let app = Rc::new(RefCell::new(App {
         updates,
@@ -585,19 +610,23 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
         workers: vec![],
         info: None,
         state: Transport::default(),
-        repeat: Repeat::Off,
+        repeat: initial_repeat,
         view: View::default(),
-        speed: 100,
+        speed: initial.speed,
+        saved_settings: initial,
+        settings_broken: loaded.syntax_error,
         logger: None,
         opened: Instant::now(),
         audio_started: false,
         wave_complete: false,
         picking: false,
     }));
-    match settings::logging() {
-        Ok(true) => app.borrow_mut().set_logging(&ui, true),
-        Err(_) => ui.set_notice("settings.toml を読み込めません。既定値を使用します".into()),
-        _ => {}
+    app.borrow().show_repeat(&ui);
+    if let Some(notice) = &loaded.notice {
+        ui.set_notice(notice.as_str().into());
+    }
+    if initial.logging {
+        app.borrow_mut().set_logging(&ui, true);
     }
     let state = app.clone();
     let weak = ui.as_weak();
@@ -619,8 +648,12 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
             "open" => state.borrow_mut().pick_file(&ui),
             "logging" => {
                 ui.set_notice("".into());
-                state.borrow_mut().set_logging(&ui, !ui.get_logging());
-                if settings::save_logging(ui.get_logging()).is_err() {
+                let mut app = state.borrow_mut();
+                app.set_logging(&ui, !ui.get_logging());
+                let enabled = ui.get_logging();
+                if settings::save_logging(enabled).is_ok() {
+                    app.saved_settings.logging = enabled;
+                } else {
                     ui.set_notice("ログ設定を保存できません。今回の起動中のみ適用します".into());
                 }
             }
@@ -703,6 +736,11 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
     });
     if let Some(path) = path {
         app.borrow_mut().open(&ui, path, "open_argument");
+        if let Some(notice) = &loaded.notice
+            && ui.get_notice().is_empty()
+        {
+            ui.set_notice(notice.as_str().into());
+        }
     }
     let result = slint::run_event_loop();
     let mut app = app.borrow_mut();
@@ -710,6 +748,10 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
     app.wave = None;
     for worker in app.workers.drain(..) {
         let _ = worker.join();
+    }
+    if !app.settings_broken {
+        let current = app.current_settings(&ui);
+        let _ = settings::save_changes(app.saved_settings, current);
     }
     if let Some(log) = app.logger.take() {
         log.close();

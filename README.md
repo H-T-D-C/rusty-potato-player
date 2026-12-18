@@ -29,6 +29,6 @@ cargo run --release -- "C:\Music\track.flac"
 
 Loop controls are also available under **再生 → ループ設定**. While an A–B loop is active, seeks stay between A and the last frame before B. Home returns to A and End stops there. Opening a different file clears the range.
 
-The file picker skips adding tracks to Windows Recent Items. To diagnose slow file opening, turn on **その他 → 計測ログ** before opening a track. This optional setting is saved in `data/settings.toml` next to the executable. Timing logs are stored in `data/logs/` until you delete them.
+The file picker skips adding tracks to Windows Recent Items. Volume, mute, playback speed, single-track repeat, and waveform visibility are restored from `data/settings.toml` next to the executable; only changed fields are saved on exit while preserving comments. To diagnose slow file opening, turn on **その他 → 計測ログ** before opening a track. Timing logs are stored in `data/logs/` until you delete them.
 
-Output device selection, playback preferences, and disk caching are planned. See the [design notes in Japanese](PLAN.md) and [resampling benchmark results](docs/resampling.md).
+Output device selection, a settings dialog, and waveform disk caching are planned. See the [design notes in Japanese](PLAN.md) and [resampling benchmark results](docs/resampling.md).
