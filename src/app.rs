@@ -1,6 +1,6 @@
 use crate::{
     Player,
-    audio::{self, Command, Event, decoder::Info},
+    audio::{self, Command, DeviceEntry, Event, decoder::Info},
     dialog::{self, AUDIO_EXTENSIONS},
     logger::Logger,
     playback::{LoopRange, Repeat, Transport, time},
@@ -8,7 +8,7 @@ use crate::{
     waveform::{self, Images, View},
 };
 use slint::{
-    ComponentHandle, Image,
+    ComponentHandle, Image, ModelRc, SharedString, VecModel,
     winit_030::{
         EventResult, WinitWindowAccessor,
         winit::{event::WindowEvent, window::ResizeDirection},
@@ -44,6 +44,7 @@ enum Update {
     Player(u64, Event, Instant),
     Wave(u64, Images, Instant),
     WaveError(u64),
+    SystemDeviceChanged,
 }
 
 struct App {
@@ -60,6 +61,10 @@ struct App {
     view: View,
     minimap_anchor: Option<(i32, f64, f64, f64)>,
     speed: i32,
+    preferred_device: String,
+    device_fallback: bool,
+    device_entries: Vec<DeviceEntry>,
+    device_watcher: Option<audio::DeviceWatcher>,
     saved_settings: Settings,
     settings_broken: bool,
     logger: Option<Logger>,
@@ -86,12 +91,51 @@ fn volume(ui: &Player) -> u32 {
 impl App {
     fn current_settings(&self, ui: &Player) -> Settings {
         Settings {
+            output_device: self.preferred_device.clone(),
             volume: ui.get_volume(),
             muted: ui.get_muted(),
             speed: self.speed,
             loop_track: self.repeat == Repeat::Track,
             waves: ui.get_waves(),
             logging: ui.get_logging(),
+        }
+    }
+
+    fn ensure_device_watcher(&mut self, ui: &Player) {
+        if self.device_watcher.is_some() {
+            return;
+        }
+        let weak = ui.as_weak();
+        let tx = self.updates.clone();
+        self.device_watcher = audio::DeviceWatcher::start(move || {
+            notify(&weak, &tx, Update::SystemDeviceChanged);
+        });
+    }
+
+    fn refresh_devices(&mut self, ui: &Player) {
+        let available = audio::list_devices();
+        let entries = audio::menu_entries(&self.preferred_device, &available, self.device_fallback);
+        let labels: Vec<SharedString> = entries
+            .iter()
+            .map(|entry| entry.label.as_str().into())
+            .collect();
+        self.device_entries = entries;
+        ui.set_device_labels(ModelRc::new(VecModel::from(labels)));
+    }
+
+    fn select_device(&mut self, ui: &Player, index: i32) {
+        let Ok(idx) = usize::try_from(index) else {
+            return;
+        };
+        let Some(entry) = self.device_entries.get(idx).cloned() else {
+            return;
+        };
+        self.preferred_device = entry.id.clone();
+        if self.audio.is_some() {
+            self.send(Command::SetDevice(entry.id));
+        } else {
+            self.device_fallback = false;
+            ui.set_notice("".into());
         }
     }
 
@@ -145,6 +189,7 @@ impl App {
     fn open(&mut self, ui: &Player, path: PathBuf, origin: &'static str) {
         self.opened = Instant::now();
         self.audio_started = false;
+        self.device_fallback = false;
         self.audio = None;
         self.clear_wave(ui);
         self.workers.retain(|t| !t.is_finished());
@@ -188,9 +233,11 @@ impl App {
         let updates = self.updates.clone();
         let gain = volume(ui);
         let speed = self.speed as f64 / 100.;
+        let device = self.preferred_device.clone();
+        self.ensure_device_watcher(ui);
         let weak = ui.as_weak();
         self.workers.push(thread::spawn(move || {
-            audio::play(&path, rx, gain, speed, |msg| {
+            audio::play(&path, rx, gain, speed, &device, |msg| {
                 notify(&weak, &updates, Update::Player(id, msg, Instant::now()))
             });
         }));
@@ -340,14 +387,33 @@ impl App {
                     }
                     ui.set_notice(format!("再生できません。{text}").into());
                 }
-                Event::DeviceLost(lost) => ui.set_notice(
-                    if lost {
-                        "出力機器を再接続しています…"
-                    } else {
-                        "既定の出力に切り替えました"
+                Event::DeviceLost(lost) => {
+                    if !lost && self.preferred_device != audio::DEFAULT_DEVICE {
+                        self.device_fallback = true;
                     }
-                    .into(),
-                ),
+                    ui.set_notice(
+                        if lost {
+                            "出力機器を再接続しています…"
+                        } else {
+                            "既定の出力に切り替えました"
+                        }
+                        .into(),
+                    );
+                }
+                Event::DeviceFallback => {
+                    self.device_fallback = true;
+                    ui.set_notice(
+                        "指定の出力機器が見つからないため、既定の出力で再生します".into(),
+                    );
+                }
+                Event::DeviceSelected => {
+                    self.device_fallback = false;
+                    ui.set_notice("".into());
+                }
+                Event::DeviceRestored => {
+                    self.device_fallback = false;
+                    ui.set_notice("指定の出力機器に復帰しました".into());
+                }
             },
             Update::Wave(id, img, when) if id == self.wave_id => {
                 if ui.get_waveform().size().width == 0 && self.view == img.view {
@@ -375,6 +441,9 @@ impl App {
             Update::WaveError(id) if id == self.wave_id => {
                 self.mark("wave_error", Instant::now());
                 ui.set_wave_status("波形を表示できません".into())
+            }
+            Update::SystemDeviceChanged if self.audio.is_some() => {
+                self.send(Command::SystemDeviceChanged);
             }
             _ => {}
         }
@@ -632,6 +701,7 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
     let ui = Player::new()?;
     let loaded = settings::load();
     let initial = loaded.settings;
+    let initial_logging = initial.logging;
     let initial_repeat = if initial.loop_track {
         Repeat::Track
     } else {
@@ -657,6 +727,10 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
         view: View::default(),
         minimap_anchor: None,
         speed: initial.speed,
+        preferred_device: initial.output_device.clone(),
+        device_fallback: false,
+        device_entries: Vec::new(),
+        device_watcher: None,
         saved_settings: initial,
         settings_broken: loaded.syntax_error,
         logger: None,
@@ -669,7 +743,7 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
     if let Some(notice) = &loaded.notice {
         ui.set_notice(notice.as_str().into());
     }
-    if initial.logging {
+    if initial_logging {
         app.borrow_mut().set_logging(&ui, true);
     }
     let state = app.clone();
@@ -690,6 +764,7 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
         };
         match cmd.as_str() {
             "open" => state.borrow_mut().pick_file(&ui),
+            "device-menu" => state.borrow_mut().refresh_devices(&ui),
             "logging" => {
                 ui.set_notice("".into());
                 let mut app = state.borrow_mut();
@@ -717,6 +792,13 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
             }
             "about" => dialog::about(ui.window()),
             _ => state.borrow_mut().action(&ui, &cmd),
+        }
+    });
+    let state = app.clone();
+    let weak = ui.as_weak();
+    ui.on_select_device(move |index| {
+        if let Some(ui) = weak.upgrade() {
+            state.borrow_mut().select_device(&ui, index);
         }
     });
     let state = app.clone();
@@ -795,6 +877,7 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
     }
     let result = slint::run_event_loop();
     let mut app = app.borrow_mut();
+    app.device_watcher = None;
     app.audio = None;
     app.wave = None;
     for worker in app.workers.drain(..) {
@@ -802,7 +885,7 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
     }
     if !app.settings_broken {
         let current = app.current_settings(&ui);
-        let _ = settings::save_changes(app.saved_settings, current);
+        let _ = settings::save_changes(&app.saved_settings, &current);
     }
     if let Some(log) = app.logger.take() {
         log.close();

@@ -8,6 +8,234 @@ use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicU32, Ordering},
 };
+use windows::Win32::{
+    Foundation::{PROPERTYKEY, RPC_E_CHANGED_MODE},
+    Media::Audio::{
+        DEVICE_STATE, DEVICE_STATE_ACTIVE, EDataFlow, ERole, IMMDeviceEnumerator,
+        IMMNotificationClient, IMMNotificationClient_Impl, MMDeviceEnumerator, eConsole, eRender,
+    },
+    System::Com::{
+        CLSCTX_ALL, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
+        CoInitializeEx, CoUninitialize,
+    },
+};
+use windows_core::{ComObject, PCWSTR, implement};
+
+pub const DEFAULT_DEVICE: &str = "default";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceEntry {
+    pub id: String,
+    pub label: String,
+}
+
+pub fn list_devices() -> Vec<String> {
+    let Ok(devices) = cpal::default_host().output_devices() else {
+        return Vec::new();
+    };
+    let mut names = Vec::new();
+    for device in devices {
+        if let Ok(name) = device.name() {
+            let trimmed = name.trim();
+            if !trimmed.is_empty() && !names.iter().any(|existing| existing == trimmed) {
+                names.push(trimmed.to_owned());
+            }
+        }
+    }
+    names
+}
+
+pub fn default_device_name() -> Option<String> {
+    let device = cpal::default_host().default_output_device()?;
+    let name = device.name().ok()?;
+    let trimmed = name.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+pub fn has_device(name: &str) -> bool {
+    find_device(name).is_some()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DeviceAction {
+    None,
+    SwitchToPreferred,
+    SwitchToDefault,
+}
+
+pub fn reconcile_action(
+    preferred: &str,
+    current_device: &str,
+    fell_back: bool,
+    default_device: Option<&str>,
+    preferred_available: bool,
+) -> DeviceAction {
+    if preferred == DEFAULT_DEVICE {
+        if default_device.is_some_and(|def| def != current_device) {
+            return DeviceAction::SwitchToDefault;
+        }
+        return DeviceAction::None;
+    }
+    if fell_back {
+        if preferred_available {
+            return DeviceAction::SwitchToPreferred;
+        }
+        if default_device.is_some_and(|def| def != current_device) {
+            return DeviceAction::SwitchToDefault;
+        }
+    }
+    DeviceAction::None
+}
+
+#[implement(IMMNotificationClient)]
+struct DeviceCallback {
+    notify: Box<dyn Fn() + Send + Sync>,
+}
+
+impl IMMNotificationClient_Impl for DeviceCallback_Impl {
+    fn OnDeviceStateChanged(
+        &self,
+        _pwstrdeviceid: &PCWSTR,
+        dwnewstate: DEVICE_STATE,
+    ) -> windows_core::Result<()> {
+        if dwnewstate == DEVICE_STATE_ACTIVE {
+            (self.notify)();
+        }
+        Ok(())
+    }
+
+    fn OnDeviceAdded(&self, _pwstrdeviceid: &PCWSTR) -> windows_core::Result<()> {
+        (self.notify)();
+        Ok(())
+    }
+
+    fn OnDeviceRemoved(&self, _pwstrdeviceid: &PCWSTR) -> windows_core::Result<()> {
+        Ok(())
+    }
+
+    fn OnDefaultDeviceChanged(
+        &self,
+        flow: EDataFlow,
+        role: ERole,
+        _pwstrdefaultdeviceid: &PCWSTR,
+    ) -> windows_core::Result<()> {
+        if flow == eRender && role == eConsole {
+            (self.notify)();
+        }
+        Ok(())
+    }
+
+    fn OnPropertyValueChanged(
+        &self,
+        _pwstrdeviceid: &PCWSTR,
+        _key: &PROPERTYKEY,
+    ) -> windows_core::Result<()> {
+        Ok(())
+    }
+}
+
+pub struct DeviceWatcher {
+    enumerator: IMMDeviceEnumerator,
+    client: IMMNotificationClient,
+    com_initialized: bool,
+}
+
+impl DeviceWatcher {
+    pub fn start(notify: impl Fn() + Send + Sync + 'static) -> Option<Self> {
+        unsafe {
+            let hr = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+            let com_initialized = if hr.is_ok() {
+                true
+            } else if hr == RPC_E_CHANGED_MODE {
+                false
+            } else {
+                return None;
+            };
+            let enumerator: IMMDeviceEnumerator =
+                match CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) {
+                    Ok(enumerator) => enumerator,
+                    Err(_) => {
+                        if com_initialized {
+                            CoUninitialize();
+                        }
+                        return None;
+                    }
+                };
+            let callback = ComObject::new(DeviceCallback {
+                notify: Box::new(notify),
+            });
+            let client: IMMNotificationClient = callback.to_interface();
+            if enumerator
+                .RegisterEndpointNotificationCallback(&client)
+                .is_err()
+            {
+                if com_initialized {
+                    CoUninitialize();
+                }
+                return None;
+            }
+            Some(Self {
+                enumerator,
+                client,
+                com_initialized,
+            })
+        }
+    }
+}
+
+impl Drop for DeviceWatcher {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = self
+                .enumerator
+                .UnregisterEndpointNotificationCallback(&self.client);
+            if self.com_initialized {
+                CoUninitialize();
+            }
+        }
+    }
+}
+
+pub fn menu_entries(preferred: &str, available: &[String], fell_back: bool) -> Vec<DeviceEntry> {
+    let mut entries = Vec::with_capacity(available.len() + 2);
+    let default_label = if preferred == DEFAULT_DEVICE {
+        "✓ Windows の既定".to_owned()
+    } else if fell_back {
+        "  Windows の既定（使用中）".to_owned()
+    } else {
+        "  Windows の既定".to_owned()
+    };
+    entries.push(DeviceEntry {
+        id: DEFAULT_DEVICE.to_owned(),
+        label: default_label,
+    });
+
+    let mut found_preferred = preferred == DEFAULT_DEVICE;
+    for name in available {
+        let label = if name == preferred {
+            found_preferred = true;
+            if fell_back {
+                format!("✓ {name}（既定へ切替中）")
+            } else {
+                format!("✓ {name}")
+            }
+        } else {
+            format!("  {name}")
+        };
+        entries.push(DeviceEntry {
+            id: name.clone(),
+            label,
+        });
+    }
+
+    if !found_preferred {
+        entries.push(DeviceEntry {
+            id: preferred.to_owned(),
+            label: format!("✓ {preferred}（未接続）"),
+        });
+    }
+    entries
+}
 
 struct Frame {
     epoch: u32,
@@ -26,13 +254,33 @@ pub struct Output {
     controls: Arc<Controls>,
     producer: Producer<Frame>,
     pub rate: u32,
+    pub device_name: String,
 }
 
 impl Output {
-    pub fn open() -> Result<Self> {
+    pub fn open(preferred: &str) -> Result<(Self, bool)> {
+        if preferred != DEFAULT_DEVICE
+            && let Some(device) = find_device(preferred)
+            && let Ok(output) = Self::open_device(device)
+        {
+            return Ok((output, false));
+        }
+        let output = Self::open_default()?;
+        Ok((output, preferred != DEFAULT_DEVICE))
+    }
+
+    pub fn open_default() -> Result<Self> {
         let device = cpal::default_host()
             .default_output_device()
             .ok_or("既定の出力機器がありません")?;
+        Self::open_device(device)
+    }
+
+    fn open_device(device: Device) -> Result<Self> {
+        let device_name = device
+            .name()
+            .map(|n| n.trim().to_owned())
+            .unwrap_or_default();
         let supported = device.default_output_config()?;
         let config = supported.config();
         let rate = config.sample_rate.0;
@@ -56,6 +304,7 @@ impl Output {
             controls,
             producer,
             rate,
+            device_name,
         })
     }
 
@@ -85,6 +334,16 @@ impl Output {
         }
         count
     }
+}
+
+fn find_device(name: &str) -> Option<Device> {
+    let mut devices = cpal::default_host().output_devices().ok()?;
+    devices.find(|device| {
+        device
+            .name()
+            .ok()
+            .is_some_and(|candidate| candidate.trim() == name)
+    })
 }
 
 fn stream<T: SizedSample + FromSample<f32>>(
@@ -129,4 +388,93 @@ fn stream<T: SizedSample + FromSample<f32>>(
         move |_| errors.failed.store(true, Ordering::Release),
         None,
     )?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn menu_entries_mark_default_and_connected_preferred_device() {
+        let available = vec!["Speakers".into(), "USB DAC".into()];
+
+        let default_menu = menu_entries(DEFAULT_DEVICE, &available, false);
+        assert_eq!(default_menu.len(), 3);
+        assert_eq!(default_menu[0].id, DEFAULT_DEVICE);
+        assert_eq!(default_menu[0].label, "✓ Windows の既定");
+        assert_eq!(default_menu[1].label, "  Speakers");
+        assert_eq!(default_menu[2].label, "  USB DAC");
+
+        let dac_menu = menu_entries("USB DAC", &available, false);
+        assert_eq!(dac_menu.len(), 3);
+        assert_eq!(dac_menu[0].label, "  Windows の既定");
+        assert_eq!(dac_menu[2].label, "✓ USB DAC");
+    }
+
+    #[test]
+    fn menu_entries_keep_disconnected_preferred_device_while_showing_fallback() {
+        let available = vec!["Speakers".into()];
+        let fallback_menu = menu_entries("USB DAC", &available, true);
+        assert_eq!(fallback_menu.len(), 3);
+        assert_eq!(fallback_menu[0].label, "  Windows の既定（使用中）");
+        assert_eq!(fallback_menu[1].label, "  Speakers");
+        assert_eq!(fallback_menu[2].id, "USB DAC");
+        assert_eq!(fallback_menu[2].label, "✓ USB DAC（未接続）");
+    }
+
+    #[test]
+    fn menu_entries_show_fallback_even_if_preferred_is_reconnected() {
+        let available = vec!["Speakers".into(), "USB DAC".into()];
+        let fallback_menu = menu_entries("USB DAC", &available, true);
+        assert_eq!(fallback_menu.len(), 3);
+        assert_eq!(fallback_menu[0].label, "  Windows の既定（使用中）");
+        assert_eq!(fallback_menu[2].label, "✓ USB DAC（既定へ切替中）");
+    }
+
+    #[test]
+    fn reconcile_follows_windows_default_when_default_is_preferred() {
+        assert_eq!(
+            reconcile_action(DEFAULT_DEVICE, "Monitor", false, Some("Headphones"), false),
+            DeviceAction::SwitchToDefault
+        );
+        assert_eq!(
+            reconcile_action(
+                DEFAULT_DEVICE,
+                "Headphones",
+                false,
+                Some("Headphones"),
+                false
+            ),
+            DeviceAction::None
+        );
+        assert_eq!(
+            reconcile_action(DEFAULT_DEVICE, "Monitor", false, None, false),
+            DeviceAction::None
+        );
+    }
+
+    #[test]
+    fn reconcile_restores_preferred_device_when_reconnected_during_fallback() {
+        assert_eq!(
+            reconcile_action("USB DAC", "Monitor", true, Some("Monitor"), true),
+            DeviceAction::SwitchToPreferred
+        );
+        // While still disconnected, follow changes to the Windows default device.
+        assert_eq!(
+            reconcile_action("USB DAC", "Monitor", true, Some("Speakers"), false),
+            DeviceAction::SwitchToDefault
+        );
+        assert_eq!(
+            reconcile_action("USB DAC", "Monitor", true, Some("Monitor"), false),
+            DeviceAction::None
+        );
+    }
+
+    #[test]
+    fn reconcile_ignores_default_changes_when_preferred_device_is_active() {
+        assert_eq!(
+            reconcile_action("USB DAC", "USB DAC", false, Some("Headphones"), true),
+            DeviceAction::None
+        );
+    }
 }

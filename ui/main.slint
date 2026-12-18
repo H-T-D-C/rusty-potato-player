@@ -10,14 +10,17 @@ component Button inherits Rectangle {
     in property <bool> active: true;
     in property <bool> danger;
     in property <bool> transport;
+    in property <bool> left-align;
     callback hit();
     background: area.pressed ? #46643c : area.has-hover && active ? (danger ? #7a2020 : #3c3c3c) : transparent;
     border-radius: 2px;
     accessible-role: button;
     accessible-label: caption;
     Label {
+        x: root.left-align ? 8px : 0px;
+        width: root.left-align ? parent.width - 16px : parent.width;
         text: root.caption;
-        horizontal-alignment: center;
+        horizontal-alignment: root.left-align ? left : center;
         font-size: root.transport || root.danger ? 16px : 11px;
         font-family: root.transport ? "Segoe UI Symbol" : "Yu Gothic UI";
         color: root.active ? #dcdcdc : #757575;
@@ -89,11 +92,13 @@ export component Player inherits Window {
     in property <image> overview;
     in property <bool> waves: true;
     in property <string> wave-status;
+    in property <[string]> device-labels;
     private property <length> side: long-track ? 68px : 44px;
     out property <length> plot-width: self.width - 2 * side;
     private property <int> menu: -1;
     private property <bool> percent;
     callback action(string);
+    callback select-device(int);
     callback scrub(float, bool);
     callback select-range(float, float);
     callback minimap-drag(int, float, int);
@@ -309,10 +314,10 @@ export component Player inherits Window {
         menu == 1 ? [{name:playing ? "一時停止" : "再生",cmd:"play"},{name:"停止",cmd:"stop"},{name:"先頭へ戻る",cmd:"home"},{name:"速度を上げる    D",cmd:"faster"},{name:"速度を下げる    A",cmd:"slower"},{name:"等速に戻す      S",cmd:"normal"},{name:"ループ設定…",cmd:"loop-menu"}] :
         menu == 4 ? [{name:"始点 A を設定    I",cmd:"loop-a"},{name:"終点 B を設定    O",cmd:"loop-b"},{name:"ループ切替    L",cmd:"loop"},{name:"1曲ループ",cmd:"loop-track"},{name:"ループ解除    X",cmd:"loop-clear"}] :
         menu == 2 ? [{name:waves ? "波形を隠す    W" : "波形を表示    W",cmd:"waves"},{name:"拡大",cmd:"zoom-in"},{name:"縮小",cmd:"zoom-out"},{name:"曲全体を表示",cmd:"full"}] :
-        [{name:"ミュート切替    M",cmd:"mute"},{name:root.logging ? "計測ログ: オン" : "計測ログ: オフ",cmd:"logging"},{name:"バージョン情報",cmd:"about"}];
+        [{name:"ミュート切替    M",cmd:"mute"},{name:"出力機器…",cmd:"device-menu"},{name:root.logging ? "計測ログ: オン" : "計測ログ: オフ",cmd:"logging"},{name:"バージョン情報",cmd:"about"}];
     if menu >= 0: Rectangle {
         TouchArea {clicked => {root.menu = -1;}}
-        Rectangle {
+        if menu != 5: Rectangle {
             x: root.menu == 0 ? 32px : root.menu == 4 ? 91px : 48px + root.menu * 43px;
             y: 27px; width: 150px; height: root.items.length * 27px + 4px;
             background: #303030; border-width: 1px; border-color: #505050;
@@ -321,7 +326,24 @@ export component Player inherits Window {
                 caption: item.name;
                 hit => {
                     if (item.cmd == "loop-menu") {root.menu = 4;}
+                    else if (item.cmd == "device-menu") {root.action("device-menu"); root.menu = 5;}
                     else {root.menu = -1; root.action(item.cmd);}
+                }
+            }
+        }
+        if menu == 5: Rectangle {
+            x: min(177px, root.width - 284px);
+            y: 27px; width: 280px;
+            height: min(root.device-labels.length * 27px + 4px, root.height - 34px);
+            background: #303030; border-width: 1px; border-color: #505050;
+            clip: true;
+            Flickable {
+                content-height: root.device-labels.length * 27px + 4px;
+                for label[i] in root.device-labels: Button {
+                    x: 2px; width: parent.width - 4px; y: 2px + i * 27px; height: 27px;
+                    caption: label;
+                    left-align: true;
+                    hit => {root.menu = -1; root.select-device(i);}
                 }
             }
         }

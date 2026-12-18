@@ -4,8 +4,9 @@ use std::{
 };
 use toml_edit::{DocumentMut, Item, Table, Value};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
+    pub output_device: String,
     pub volume: i32,
     pub muted: bool,
     pub speed: i32,
@@ -17,6 +18,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            output_device: "default".into(),
             volume: 80,
             muted: false,
             speed: 100,
@@ -91,6 +93,12 @@ pub fn parse(text: &str) -> LoadOutcome {
     let mut settings = Settings::default();
     let mut invalid = Vec::new();
 
+    if let Some(item) = section_item(&doc, "audio", "output_device", &mut invalid) {
+        match item.as_str().map(str::trim) {
+            Some(v) if !v.is_empty() => settings.output_device = v.to_owned(),
+            _ => invalid.push("audio.output_device"),
+        }
+    }
     if let Some(item) = section_item(&doc, "playback", "volume_percent", &mut invalid) {
         match item.as_integer() {
             Some(v) if (0..=100).contains(&v) => settings.volume = v as i32,
@@ -218,8 +226,17 @@ fn set_value(doc: &mut DocumentMut, section: &str, key: &str, mut value: Value) 
     Ok(())
 }
 
-fn apply_diff(doc: &mut DocumentMut, initial: Settings, current: Settings) -> io::Result<bool> {
+fn apply_diff(doc: &mut DocumentMut, initial: &Settings, current: &Settings) -> io::Result<bool> {
     let mut changed = false;
+    if current.output_device != initial.output_device {
+        set_value(
+            doc,
+            "audio",
+            "output_device",
+            Value::from(current.output_device.as_str()),
+        )?;
+        changed = true;
+    }
     if current.volume != initial.volume {
         set_value(
             doc,
@@ -269,7 +286,7 @@ pub fn save_logging(enabled: bool) -> io::Result<()> {
     write_doc(&path, &doc)
 }
 
-pub fn save_changes(initial: Settings, current: Settings) -> io::Result<bool> {
+pub fn save_changes(initial: &Settings, current: &Settings) -> io::Result<bool> {
     if initial == current {
         return Ok(false);
     }
@@ -277,7 +294,7 @@ pub fn save_changes(initial: Settings, current: Settings) -> io::Result<bool> {
     save_changes_to(&path, initial, current)
 }
 
-fn save_changes_to(path: &Path, initial: Settings, current: Settings) -> io::Result<bool> {
+fn save_changes_to(path: &Path, initial: &Settings, current: &Settings) -> io::Result<bool> {
     if initial == current {
         return Ok(false);
     }
@@ -338,6 +355,7 @@ note = \"keep\"
         assert_eq!(
             loaded.settings,
             Settings {
+                output_device: "default".into(),
                 volume: 65,
                 muted: false,
                 speed: 100,
@@ -347,10 +365,10 @@ note = \"keep\"
             }
         );
 
-        let mut updated = loaded.settings;
+        let mut updated = loaded.settings.clone();
         updated.speed = 125;
         let mut doc: DocumentMut = text.parse().unwrap();
-        assert!(apply_diff(&mut doc, loaded.settings, updated).unwrap());
+        assert!(apply_diff(&mut doc, &loaded.settings, &updated).unwrap());
         assert_eq!(doc.to_string(), text.replace("1.0", "1.25"));
     }
 
@@ -358,7 +376,7 @@ note = \"keep\"
     fn unchanged_settings_do_not_modify_document_or_create_file() {
         let path = temp_settings_path("unchanged");
         let defaults = Settings::default();
-        assert!(!save_changes_to(&path, defaults, defaults).unwrap());
+        assert!(!save_changes_to(&path, &defaults, &defaults).unwrap());
         assert!(!path.exists());
     }
 
@@ -379,7 +397,7 @@ note = \"keep\"
             volume: 40,
             ..Settings::default()
         };
-        assert!(save_changes_to(&path, Settings::default(), modified).is_err());
+        assert!(save_changes_to(&path, &Settings::default(), &modified).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), broken);
         let _ = fs::remove_dir_all(path.parent().unwrap());
     }
@@ -387,6 +405,9 @@ note = \"keep\"
     #[test]
     fn out_of_range_values_fall_back_per_field_without_losing_valid_ones() {
         let text = "\
+[audio]
+output_device = \"   \"
+
 [playback]
 volume_percent = 150
 muted = true
@@ -398,12 +419,14 @@ visible = false
 ";
         let loaded = parse(text);
         assert!(!loaded.syntax_error);
+        assert_eq!(loaded.settings.output_device, "default");
         assert_eq!(loaded.settings.volume, 80);
         assert!(loaded.settings.muted);
         assert_eq!(loaded.settings.speed, 100);
         assert!(!loaded.settings.loop_track);
         assert!(!loaded.settings.waves);
         let notice = loaded.notice.unwrap();
+        assert!(notice.contains("audio.output_device"));
         assert!(notice.contains("playback.volume_percent"));
         assert!(notice.contains("playback.speed"));
         assert!(notice.contains("playback.loop_track"));
@@ -419,6 +442,7 @@ visible = false
 
         let initial = Settings::default();
         let next = Settings {
+            output_device: "USB DAC (Audio)".into(),
             volume: 48,
             muted: true,
             speed: 25,
@@ -426,7 +450,7 @@ visible = false
             waves: false,
             logging: false,
         };
-        assert!(save_changes_to(&path, initial, next).unwrap());
+        assert!(save_changes_to(&path, &initial, &next).unwrap());
         let reloaded = load_from(&path);
         assert!(reloaded.notice.is_none());
         assert_eq!(reloaded.settings, next);

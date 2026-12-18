@@ -31,7 +31,7 @@
 ### Rust 版での差分
 
 - **「再生位置を中央に固定」は実装しない。** 波形は左流のみ。旧版の `CursorMode` に対応する TOML キー、設定欄、表示メニューの切り替えは作らない。将来旧版の設定を取り込む場合も、この値は無視する。
-- 出力先は「Windows の既定」と特定の機器から選ぶ。初期値は「Windows の既定」。機器の切断時には自動で既定出力に移り、スピーカーから音が出る場合があることを設定画面に記す。切り替え時も保存済みの機器指定を維持する。
+- 出力先は「Windows の既定」と特定の機器から選ぶ。初期値は「Windows の既定」。「Windows の既定」では再接続や OS 側の既定出力変更にも自動追従する。特定機器の切断時には自動で既定出力に移り、スピーカーから音が出る場合があることを設定画面に記す。切り替え時も保存済みの機器指定を維持し、再接続されたら自動で指定機器へ復帰する。
 - ループはオフ・1曲・範囲（A〜B）とする。「次へ」と全体ループは追加しない。試作では I と O で始点・終点を指定し、L で切替、X で解除する。範囲は曲を開くたびに消去し、設定ファイルに保存しない。
 - [選択的キャッシュ](waveform-cache.md)の生成時間の下限は Rust 版で追加する。ハードウェアアクセラレーションの切り替えは引き続き検証候補とする。
 - [デバッグログ](errors.md)は「ログファイルを出力する」の1項目だけを追加する。初期値はオフ。オフに戻しても既存のログは残す。保存期間・容量上限・出力レベルの設定は設けない。
@@ -49,7 +49,7 @@
 
 ## 設定ファイルの例
 
-[TOML](https://toml.io/en/v1.0.0) では `[playback]` などの見出しで項目をグループ化する。現在の試作では `playback.volume_percent`・`playback.muted`・`playback.speed`・`playback.loop_track`・`waveform.visible` を起動時に復元し、変更があった項目だけを終了時に保存する。`logging.enabled` は切り替え時に保存する。`output_device` と `cache_threshold_seconds` は今後の実装対象。
+[TOML](https://toml.io/en/v1.0.0) では `[playback]` などの見出しで項目をグループ化する。現在の試作では `audio.output_device`・`playback.volume_percent`・`playback.muted`・`playback.speed`・`playback.loop_track`・`waveform.visible` を起動時に復元し、変更があった項目だけを終了時に保存する。`logging.enabled` は切り替え時に保存する。`cache_threshold_seconds` は今後の実装対象。
 
 ```toml
 [audio]
