@@ -8,14 +8,18 @@ use crate::{
     waveform::{self, Images, View, cache::CacheConfig},
 };
 use slint::{
-    ComponentHandle, Image, ModelRc, SharedString, VecModel,
+    ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode, VecModel,
     winit_030::{
         EventResult, WinitWindowAccessor,
-        winit::{dpi::LogicalSize, event::WindowEvent, window::ResizeDirection},
+        winit::{
+            dpi::LogicalSize,
+            event::WindowEvent,
+            window::{Fullscreen, ResizeDirection, WindowLevel},
+        },
     },
 };
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     fs,
     path::{Path, PathBuf},
     process,
@@ -31,6 +35,50 @@ use std::{
 
 const MIN_WIDTH: f64 = 500.;
 const COMPACT_HEIGHT: f64 = 160.;
+const MENU_FADE_IN_DELAY: Duration = Duration::from_millis(60);
+const MENU_FADE_IN_TOTAL: Duration = Duration::from_millis(200);
+const MENU_FADE_OUT_DURATION: Duration = Duration::from_millis(500);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum MenuAnim {
+    Idle,
+    FadeIn { target: i32, started: Instant },
+    FadeOut { started: Instant },
+}
+
+fn menu_fade_in_opacity(elapsed: Duration) -> Option<f32> {
+    if elapsed >= MENU_FADE_IN_TOTAL {
+        None
+    } else if elapsed <= MENU_FADE_IN_DELAY {
+        Some(0.0)
+    } else {
+        let fade_elapsed = (elapsed - MENU_FADE_IN_DELAY).as_secs_f32();
+        let fade_span = (MENU_FADE_IN_TOTAL - MENU_FADE_IN_DELAY).as_secs_f32();
+        Some((fade_elapsed / fade_span).clamp(0.0, 1.0))
+    }
+}
+
+fn menu_fade_out_opacity(elapsed: Duration) -> Option<f32> {
+    if elapsed >= MENU_FADE_OUT_DURATION {
+        None
+    } else {
+        Some((1.0 - elapsed.as_secs_f32() / MENU_FADE_OUT_DURATION.as_secs_f32()).clamp(0.0, 1.0))
+    }
+}
+
+fn resize_direction(cmd: &str) -> Option<ResizeDirection> {
+    Some(match cmd {
+        "resize-n" => ResizeDirection::North,
+        "resize-s" => ResizeDirection::South,
+        "resize-e" => ResizeDirection::East,
+        "resize-w" => ResizeDirection::West,
+        "resize-nw" => ResizeDirection::NorthWest,
+        "resize-ne" => ResizeDirection::NorthEast,
+        "resize-sw" => ResizeDirection::SouthWest,
+        "resize-se" | "resize" => ResizeDirection::SouthEast,
+        _ => return None,
+    })
+}
 
 fn base_window_height(waves: bool, minimap_visible: bool, minimap_height: i32) -> f64 {
     if !waves {
@@ -104,6 +152,8 @@ struct App {
     prefs: Settings,
     cache_epoch: Arc<AtomicU64>,
     expanded_height: Option<f64>,
+    always_on_top: bool,
+    size_locked: bool,
     settings_win: Option<SettingsWindow>,
     settings_devices: Vec<DeviceEntry>,
     saved_settings: Settings,
@@ -1114,8 +1164,40 @@ impl App {
                     self.refresh(ui);
                 }
             }
+            "noop" => {}
             _ => {}
         }
+    }
+
+    fn apply_window_level(&self, ui: &Player) {
+        let level = if self.always_on_top {
+            WindowLevel::AlwaysOnTop
+        } else {
+            WindowLevel::Normal
+        };
+        ui.window().with_winit_window(|window| {
+            window.set_window_level(level);
+        });
+        if let Some(settings) = &self.settings_win {
+            settings.window().with_winit_window(|window| {
+                window.set_window_level(level);
+            });
+        }
+    }
+
+    fn toggle_always_on_top(&mut self, ui: &Player) {
+        self.always_on_top = !self.always_on_top;
+        ui.set_stay_on_top(self.always_on_top);
+        self.apply_window_level(ui);
+    }
+
+    fn toggle_size_locked(&mut self, ui: &Player) {
+        self.size_locked = !self.size_locked;
+        ui.set_size_locked(self.size_locked);
+        let resizable = !self.size_locked;
+        ui.window().with_winit_window(|window| {
+            window.set_resizable(resizable);
+        });
     }
 }
 
@@ -1284,6 +1366,14 @@ fn open_settings(state: &Rc<RefCell<App>>, ui: &Player) {
     win.set_tools_status("".into());
     win.set_dirty(false);
     let _ = win.show();
+    let level = if state.borrow().always_on_top {
+        WindowLevel::AlwaysOnTop
+    } else {
+        WindowLevel::Normal
+    };
+    win.window().with_winit_window(|window| {
+        window.set_window_level(level);
+    });
 }
 
 pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
@@ -1327,6 +1417,8 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
         prefs: initial.clone(),
         cache_epoch: Arc::new(AtomicU64::new(0)),
         expanded_height: None,
+        always_on_top: false,
+        size_locked: false,
         settings_win: None,
         settings_devices: Vec::new(),
         saved_settings: initial,
@@ -1354,6 +1446,183 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
             state.borrow_mut().update(&ui, msg);
         }
     });
+    let menu_timer = Rc::new(Timer::default());
+    let menu_anim = Rc::new(Cell::new(MenuAnim::Idle));
+    fn start_menu_timer(timer: &Rc<Timer>, anim: &Rc<Cell<MenuAnim>>, ui: &Player) {
+        let weak_tick = ui.as_weak();
+        let anim_tick = anim.clone();
+        let timer_tick = timer.clone();
+        timer.start(TimerMode::Repeated, Duration::from_millis(16), move || {
+            let Some(ui) = weak_tick.upgrade() else {
+                timer_tick.stop();
+                return;
+            };
+            match anim_tick.get() {
+                MenuAnim::Idle => timer_tick.stop(),
+                MenuAnim::FadeIn { target, started } => {
+                    if ui.get_menu() != target || ui.get_menu_ready() {
+                        anim_tick.set(MenuAnim::Idle);
+                        timer_tick.stop();
+                        return;
+                    }
+                    match menu_fade_in_opacity(started.elapsed()) {
+                        Some(opacity) => ui.set_menu_opacity(opacity),
+                        None => {
+                            anim_tick.set(MenuAnim::Idle);
+                            timer_tick.stop();
+                            ui.set_menu_opacity(1.0);
+                            ui.set_menu_ready(true);
+                        }
+                    }
+                }
+                MenuAnim::FadeOut { started } => {
+                    if ui.get_menu() < 0 || !ui.get_menu_ready() {
+                        anim_tick.set(MenuAnim::Idle);
+                        timer_tick.stop();
+                        ui.set_menu_opacity(1.0);
+                        return;
+                    }
+                    match menu_fade_out_opacity(started.elapsed()) {
+                        Some(opacity) => ui.set_menu_opacity(opacity),
+                        None => {
+                            anim_tick.set(MenuAnim::Idle);
+                            timer_tick.stop();
+                            ui.set_menu(-1);
+                            ui.set_menu_ready(false);
+                            ui.set_menu_opacity(1.0);
+                        }
+                    }
+                }
+            }
+        });
+    }
+    {
+        let timer = menu_timer.clone();
+        let anim = menu_anim.clone();
+        let weak = ui.as_weak();
+        ui.on_menu_bar_hover(move |idx| {
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+            if idx < 0 {
+                if !ui.get_menu_ready() {
+                    anim.set(MenuAnim::Idle);
+                    timer.stop();
+                    ui.set_menu(-1);
+                    ui.set_menu_opacity(1.0);
+                }
+                return;
+            }
+            if ui.get_menu_ready() {
+                anim.set(MenuAnim::Idle);
+                timer.stop();
+                ui.set_menu_opacity(1.0);
+                if ui.get_menu() != idx {
+                    ui.set_menu(idx);
+                }
+            } else {
+                if matches!(anim.get(), MenuAnim::FadeIn { target, .. } if target == idx)
+                    && ui.get_menu() == idx
+                {
+                    return;
+                }
+                anim.set(MenuAnim::FadeIn {
+                    target: idx,
+                    started: Instant::now(),
+                });
+                ui.set_menu(idx);
+                ui.set_menu_ready(false);
+                ui.set_menu_opacity(0.0);
+                start_menu_timer(&timer, &anim, &ui);
+            }
+        });
+    }
+    {
+        let timer = menu_timer.clone();
+        let anim = menu_anim.clone();
+        let weak = ui.as_weak();
+        ui.on_menu_bar_click(move |idx| {
+            anim.set(MenuAnim::Idle);
+            timer.stop();
+            if let Some(ui) = weak.upgrade() {
+                ui.set_menu(idx);
+                ui.set_menu_ready(true);
+                ui.set_menu_opacity(1.0);
+            }
+        });
+    }
+    {
+        let timer = menu_timer.clone();
+        let anim = menu_anim.clone();
+        let weak = ui.as_weak();
+        ui.on_menu_hover_changed(move |inside| {
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+            if !ui.get_menu_ready() {
+                return;
+            }
+            if inside {
+                anim.set(MenuAnim::Idle);
+                timer.stop();
+                ui.set_menu_opacity(1.0);
+            } else if ui.get_menu() >= 0 {
+                anim.set(MenuAnim::FadeOut {
+                    started: Instant::now(),
+                });
+                start_menu_timer(&timer, &anim, &ui);
+            }
+        });
+    }
+    {
+        let timer = menu_timer.clone();
+        let anim = menu_anim.clone();
+        let weak = ui.as_weak();
+        ui.on_menu_close_now(move || {
+            anim.set(MenuAnim::Idle);
+            timer.stop();
+            if let Some(ui) = weak.upgrade() {
+                ui.set_menu(-1);
+                ui.set_menu_ready(false);
+                ui.set_menu_opacity(1.0);
+            }
+        });
+    }
+    {
+        let timer = menu_timer.clone();
+        let anim = menu_anim.clone();
+        let weak = ui.as_weak();
+        ui.on_menu_select(move |cmd| {
+            let Some(ui) = weak.upgrade() else {
+                return;
+            };
+            if cmd == "noop" {
+                return;
+            }
+            anim.set(MenuAnim::Idle);
+            timer.stop();
+            ui.set_menu(-1);
+            ui.set_menu_ready(false);
+            ui.set_menu_opacity(1.0);
+            ui.invoke_action(cmd);
+        });
+    }
+    {
+        let timer = menu_timer.clone();
+        let anim = menu_anim.clone();
+        let state = app.clone();
+        let weak = ui.as_weak();
+        ui.on_select_device(move |index| {
+            anim.set(MenuAnim::Idle);
+            timer.stop();
+            if let Some(ui) = weak.upgrade() {
+                ui.set_menu(-1);
+                ui.set_menu_ready(false);
+                ui.set_menu_opacity(1.0);
+                state.borrow_mut().select_device(&ui, index);
+            }
+        });
+    }
     let state = app.clone();
     let weak = ui.as_weak();
     ui.on_action(move |cmd| {
@@ -1369,25 +1638,48 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
                 let _ = ui.hide();
             }
             "minimize" => ui.window().set_minimized(true),
-            "maximize" => ui.window().set_maximized(!ui.window().is_maximized()),
-            "move" | "resize" => {
+            "maximize" => {
+                let locked = state.borrow().size_locked;
                 ui.window().with_winit_window(|window| {
-                    let _ = if cmd == "move" {
-                        window.drag_window()
-                    } else {
-                        window.drag_resize_window(ResizeDirection::SouthEast)
-                    };
+                    if window.fullscreen().is_some() {
+                        window.set_fullscreen(None);
+                        ui.set_is_fullscreen(false);
+                        ui.set_is_maximized(window.is_maximized());
+                    } else if window.is_maximized() {
+                        window.set_maximized(false);
+                        ui.set_is_maximized(false);
+                    } else if !locked {
+                        window.set_maximized(true);
+                        ui.set_is_maximized(true);
+                    }
                 });
+            }
+            "fullscreen" => {
+                ui.window().with_winit_window(|window| {
+                    let next = window.fullscreen().is_none();
+                    window.set_fullscreen(next.then_some(Fullscreen::Borderless(None)));
+                    ui.set_is_fullscreen(next);
+                    ui.set_is_maximized(window.is_maximized());
+                });
+            }
+            "always-on-top" => state.borrow_mut().toggle_always_on_top(&ui),
+            "size-locked" => state.borrow_mut().toggle_size_locked(&ui),
+            "move" => {
+                ui.window().with_winit_window(|window| {
+                    let _ = window.drag_window();
+                });
+            }
+            other if resize_direction(other).is_some() => {
+                if !state.borrow().size_locked
+                    && let Some(dir) = resize_direction(other)
+                {
+                    ui.window().with_winit_window(|window| {
+                        let _ = window.drag_resize_window(dir);
+                    });
+                }
             }
             "about" => dialog::about(ui.window()),
             _ => state.borrow_mut().action(&ui, &cmd),
-        }
-    });
-    let state = app.clone();
-    let weak = ui.as_weak();
-    ui.on_select_device(move |index| {
-        if let Some(ui) = weak.upgrade() {
-            state.borrow_mut().select_device(&ui, index);
         }
     });
     let state = app.clone();
@@ -1467,6 +1759,25 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
     let weak = ui.as_weak();
     let mut accepted = false;
     ui.window().on_winit_window_event(move |_, event| {
+        match event {
+            WindowEvent::Resized(_) => {
+                let weak_sync = weak.clone();
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(ui) = weak_sync.upgrade() {
+                        ui.window().with_winit_window(|w| {
+                            ui.set_is_maximized(w.is_maximized());
+                            ui.set_is_fullscreen(w.fullscreen().is_some());
+                        });
+                    }
+                });
+            }
+            WindowEvent::Focused(false) => {
+                if let Some(ui) = weak.upgrade() {
+                    ui.invoke_menu_close_now();
+                }
+            }
+            _ => {}
+        }
         if let Some(path) = dropped_track(event, &mut accepted)
             && let Some(ui) = weak.upgrade()
         {
@@ -1550,5 +1861,49 @@ mod tests {
         assert_eq!(base_window_height(true, true, 48), 262.);
         assert_eq!(base_window_height(true, false, 16), 212.);
         assert_eq!(base_window_height(false, true, 48), 160.);
+    }
+
+    #[test]
+    fn menu_fade_in_waits_briefly_then_ramps_to_full_at_200ms() {
+        assert_eq!(menu_fade_in_opacity(Duration::ZERO), Some(0.0));
+        assert_eq!(menu_fade_in_opacity(Duration::from_millis(60)), Some(0.0));
+        let mid = menu_fade_in_opacity(Duration::from_millis(130)).unwrap();
+        assert!((mid - 0.5).abs() < 1e-4);
+        assert_eq!(menu_fade_in_opacity(Duration::from_millis(200)), None);
+        assert_eq!(menu_fade_in_opacity(Duration::from_millis(250)), None);
+    }
+
+    #[test]
+    fn menu_fade_out_decays_over_half_second() {
+        assert_eq!(menu_fade_out_opacity(Duration::ZERO), Some(1.0));
+        let mid = menu_fade_out_opacity(Duration::from_millis(250)).unwrap();
+        assert!((mid - 0.5).abs() < 1e-4);
+        assert_eq!(menu_fade_out_opacity(Duration::from_millis(500)), None);
+        assert_eq!(menu_fade_out_opacity(Duration::from_millis(750)), None);
+    }
+
+    #[test]
+    fn resize_direction_maps_all_eight_edges_and_corners() {
+        assert_eq!(resize_direction("resize-n"), Some(ResizeDirection::North));
+        assert_eq!(resize_direction("resize-s"), Some(ResizeDirection::South));
+        assert_eq!(resize_direction("resize-e"), Some(ResizeDirection::East));
+        assert_eq!(resize_direction("resize-w"), Some(ResizeDirection::West));
+        assert_eq!(
+            resize_direction("resize-nw"),
+            Some(ResizeDirection::NorthWest)
+        );
+        assert_eq!(
+            resize_direction("resize-ne"),
+            Some(ResizeDirection::NorthEast)
+        );
+        assert_eq!(
+            resize_direction("resize-sw"),
+            Some(ResizeDirection::SouthWest)
+        );
+        assert_eq!(
+            resize_direction("resize-se"),
+            Some(ResizeDirection::SouthEast)
+        );
+        assert_eq!(resize_direction("other"), None);
     }
 }

@@ -459,6 +459,73 @@ mod tests {
     }
 
     #[test]
+    fn left_flow_zoom_and_page_turn_table_tests() {
+        const EPS: f64 = 0.0001;
+
+        // (track_sec, init_start_sec, span_sec, playhead_sec, exp_start_sec, exp_end_sec)
+        let page_cases = [
+            (100.0, 0.0, 20.0, 0.0, 0.0, 20.0),
+            (100.0, 0.0, 20.0, 19.9, 0.0, 20.0),
+            (100.0, 0.0, 20.0, 19.9999, 0.0, 20.0),
+            (100.0, 0.0, 20.0, 20.0, 20.0, 40.0),
+            (100.0, 20.0, 20.0, 39.9, 20.0, 40.0),
+            (100.0, 20.0, 20.0, 40.0, 40.0, 60.0),
+            (100.0, 40.0, 20.0, 0.0, 0.0, 20.0),
+            (100.0, 0.0, 20.0, 65.0, 60.0, 80.0),
+            (95.0, 60.0, 20.0, 79.9, 60.0, 80.0),
+            (95.0, 60.0, 20.0, 80.0, 75.0, 95.0),
+            (95.0, 75.0, 20.0, 0.0, 0.0, 20.0),
+            (100.0, 0.0, 100.0, 50.0, 0.0, 100.0),
+        ];
+        for (total, s0, w, pos, exp_s, exp_e) in page_cases {
+            let mut v = View {
+                start: s0 / total,
+                span: w / total,
+                ..Default::default()
+            };
+            v.follow(pos / total);
+            let actual_s = v.start * total;
+            let actual_e = (v.start + v.span) * total;
+            assert!(
+                (actual_s - exp_s).abs() < EPS && (actual_e - exp_e).abs() < EPS,
+                "page case total={total} [{s0}, + {w}] pos={pos}: got [{actual_s}, {actual_e}], expected [{exp_s}, {exp_e}]"
+            );
+            assert!(v.start >= 0.0 && v.start + v.span <= 1.0 + 1e-12);
+        }
+
+        // (track_sec, init_start_sec, init_span_sec, factor, min_sec, exp_start_sec, exp_end_sec)
+        let zoom_cases = [
+            // 20..40s -> 10s width around midpoint 30s -> 25..35s
+            (100.0, 20.0, 20.0, 0.5, 1.0, 25.0, 35.0),
+            // Left edge clamp when zooming out from 0..20s
+            (100.0, 0.0, 20.0, 2.0, 1.0, 0.0, 40.0),
+            // Right edge clamp when zooming out from 80..100s
+            (100.0, 80.0, 20.0, 2.0, 1.0, 60.0, 100.0),
+            // Zoom out past full track clamps to 0..100s
+            (100.0, 40.0, 20.0, 10.0, 1.0, 0.0, 100.0),
+            // Deep zoom clamps to min_view_seconds = 1s around midpoint 50s -> 49.5..50.5s
+            (100.0, 40.0, 20.0, 0.001, 1.0, 49.5, 50.5),
+            // Short 0.5s track with 1s minimum stays full track 0..0.5s
+            (0.5, 0.0, 0.5, 0.5, 1.0, 0.0, 0.5),
+        ];
+        for (total, s0, w, factor, min_s, exp_s, exp_e) in zoom_cases {
+            let mut v = View {
+                start: s0 / total,
+                span: w / total,
+                ..Default::default()
+            };
+            v.zoom(factor, total, min_s);
+            let actual_s = v.start * total;
+            let actual_e = (v.start + v.span) * total;
+            assert!(
+                (actual_s - exp_s).abs() < EPS && (actual_e - exp_e).abs() < EPS,
+                "zoom case total={total} [{s0}, +{w}] x{factor}: got [{actual_s}, {actual_e}], expected [{exp_s}, {exp_e}]"
+            );
+            assert!(v.start >= 0.0 && v.start + v.span <= 1.0 + 1e-12);
+        }
+    }
+
+    #[test]
     fn analyze_saves_and_reuses_cache_and_recovers_from_corrupt_file() {
         use std::{
             fs,
