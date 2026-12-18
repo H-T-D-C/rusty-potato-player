@@ -5,7 +5,7 @@ use crate::{
     logger::Logger,
     playback::{LoopRange, Repeat, Transport, step_frame, time},
     settings::{self, Settings},
-    waveform::{self, Images, View},
+    waveform::{self, Images, View, cache::CacheConfig},
 };
 use slint::{
     ComponentHandle, Image, ModelRc, SharedString, VecModel,
@@ -18,9 +18,13 @@ use std::{
     cell::RefCell,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::mpsc::{self, Sender},
+    sync::{
+        Arc,
+        atomic::AtomicU64,
+        mpsc::{self, Sender},
+    },
     thread::{self, JoinHandle},
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 const MIN_WIDTH: f64 = 500.;
@@ -85,6 +89,10 @@ struct App {
     device_fallback: bool,
     device_entries: Vec<DeviceEntry>,
     device_watcher: Option<audio::DeviceWatcher>,
+    cache_enabled: bool,
+    cache_threshold_ms: u32,
+    cache_limit_bytes: u64,
+    cache_epoch: Arc<AtomicU64>,
     expanded_height: Option<f64>,
     saved_settings: Settings,
     settings_broken: bool,
@@ -118,7 +126,41 @@ impl App {
             speed: self.speed,
             loop_track: self.repeat == Repeat::Track,
             waves: ui.get_waves(),
+            cache_enabled: self.cache_enabled,
+            cache_threshold_ms: self.cache_threshold_ms,
+            cache_limit_bytes: self.cache_limit_bytes,
             logging: ui.get_logging(),
+        }
+    }
+
+    fn cache_config(&self) -> Option<CacheConfig> {
+        let dir = waveform::cache::cache_dir().ok()?;
+        Some(CacheConfig {
+            dir,
+            enabled: self.cache_enabled,
+            threshold: Duration::from_millis(self.cache_threshold_ms as u64),
+            limit_bytes: self.cache_limit_bytes,
+        })
+    }
+
+    fn clear_waveform_cache(&self, ui: &Player) {
+        let Ok(dir) = waveform::cache::cache_dir() else {
+            ui.set_notice("波形キャッシュの保存先を確認できません".into());
+            return;
+        };
+        match waveform::cache::clear(&dir, &self.cache_epoch) {
+            Ok(report) if report.removed_files == 0 => {
+                ui.set_notice("削除対象の波形キャッシュはありません".into());
+            }
+            Ok(report) => ui.set_notice(
+                format!(
+                    "波形キャッシュを {} 件（{}）削除しました",
+                    report.removed_files,
+                    waveform::cache::format_bytes(report.removed_bytes)
+                )
+                .into(),
+            ),
+            Err(_) => ui.set_notice("波形キャッシュを削除できませんでした".into()),
         }
     }
 
@@ -281,13 +323,15 @@ impl App {
         self.mark("wave_start", Instant::now());
         let id = self.wave_id;
         let path = self.path.clone();
+        let cache_config = self.cache_config();
+        let cache_epoch = self.cache_epoch.clone();
         let updates = self.updates.clone();
         let weak = ui.as_weak();
         let (tx, rx) = mpsc::channel();
         self.wave = Some(tx);
         self.refresh(ui);
         self.workers.push(thread::spawn(move || {
-            if waveform::analyze(&path, rx, |images| {
+            if waveform::analyze(&path, rx, cache_config, cache_epoch, |images| {
                 notify(&weak, &updates, Update::Wave(id, images, Instant::now()))
             })
             .is_err()
@@ -442,6 +486,9 @@ impl App {
                 }
                 if img.complete && !self.wave_complete {
                     self.wave_complete = true;
+                    if img.from_cache {
+                        self.mark("wave_cache_hit", when);
+                    }
                     self.mark("wave_complete", when);
                     if let Some(kbps) = img.kbps {
                         ui.set_kbps(kbps as i32);
@@ -770,6 +817,10 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
         device_fallback: false,
         device_entries: Vec::new(),
         device_watcher: None,
+        cache_enabled: initial.cache_enabled,
+        cache_threshold_ms: initial.cache_threshold_ms,
+        cache_limit_bytes: initial.cache_limit_bytes,
+        cache_epoch: Arc::new(AtomicU64::new(0)),
         expanded_height: None,
         saved_settings: initial,
         settings_broken: loaded.syntax_error,
@@ -805,6 +856,7 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
         match cmd.as_str() {
             "open" => state.borrow_mut().pick_file(&ui),
             "device-menu" => state.borrow_mut().refresh_devices(&ui),
+            "clear-cache" => state.borrow().clear_waveform_cache(&ui),
             "logging" => {
                 ui.set_notice("".into());
                 let mut app = state.borrow_mut();

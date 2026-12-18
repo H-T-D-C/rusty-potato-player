@@ -1,8 +1,11 @@
+use crate::waveform::cache::{DEFAULT_LIMIT_BYTES, DEFAULT_THRESHOLD_MS};
 use std::{
     fs, io,
     path::{Path, PathBuf},
 };
 use toml_edit::{DocumentMut, Item, Table, Value};
+
+const MAX_CACHE_LIMIT_BYTES: u64 = 1024 * 1024 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
@@ -12,6 +15,9 @@ pub struct Settings {
     pub speed: i32,
     pub loop_track: bool,
     pub waves: bool,
+    pub cache_enabled: bool,
+    pub cache_threshold_ms: u32,
+    pub cache_limit_bytes: u64,
     pub logging: bool,
 }
 
@@ -24,6 +30,9 @@ impl Default for Settings {
             speed: 100,
             loop_track: false,
             waves: true,
+            cache_enabled: true,
+            cache_threshold_ms: DEFAULT_THRESHOLD_MS,
+            cache_limit_bytes: DEFAULT_LIMIT_BYTES,
             logging: false,
         }
     }
@@ -132,6 +141,31 @@ pub fn parse(text: &str) -> LoadOutcome {
         match item.as_bool() {
             Some(v) => settings.waves = v,
             None => invalid.push("waveform.visible"),
+        }
+    }
+    if let Some(item) = section_item(&doc, "waveform", "cache_enabled", &mut invalid) {
+        match item.as_bool() {
+            Some(v) => settings.cache_enabled = v,
+            None => invalid.push("waveform.cache_enabled"),
+        }
+    }
+    if let Some(item) = section_item(&doc, "waveform", "cache_threshold_seconds", &mut invalid) {
+        let value = item
+            .as_float()
+            .or_else(|| item.as_integer().map(|n| n as f64));
+        match value {
+            Some(v) if v.is_finite() && (0.0..=3600.0).contains(&v) => {
+                settings.cache_threshold_ms = (v * 1000.).round().clamp(0., 3_600_000.) as u32;
+            }
+            _ => invalid.push("waveform.cache_threshold_seconds"),
+        }
+    }
+    if let Some(item) = section_item(&doc, "waveform", "cache_limit_bytes", &mut invalid) {
+        match item.as_integer() {
+            Some(v) if v >= 0 && (v as u64) <= MAX_CACHE_LIMIT_BYTES => {
+                settings.cache_limit_bytes = v as u64;
+            }
+            _ => invalid.push("waveform.cache_limit_bytes"),
         }
     }
     if let Some(item) = section_item(&doc, "logging", "enabled", &mut invalid) {
@@ -272,6 +306,33 @@ fn apply_diff(doc: &mut DocumentMut, initial: &Settings, current: &Settings) -> 
         set_value(doc, "waveform", "visible", Value::from(current.waves))?;
         changed = true;
     }
+    if current.cache_enabled != initial.cache_enabled {
+        set_value(
+            doc,
+            "waveform",
+            "cache_enabled",
+            Value::from(current.cache_enabled),
+        )?;
+        changed = true;
+    }
+    if current.cache_threshold_ms != initial.cache_threshold_ms {
+        set_value(
+            doc,
+            "waveform",
+            "cache_threshold_seconds",
+            Value::from(current.cache_threshold_ms as f64 / 1000.),
+        )?;
+        changed = true;
+    }
+    if current.cache_limit_bytes != initial.cache_limit_bytes {
+        set_value(
+            doc,
+            "waveform",
+            "cache_limit_bytes",
+            Value::from(current.cache_limit_bytes as i64),
+        )?;
+        changed = true;
+    }
     if current.logging != initial.logging {
         set_value(doc, "logging", "enabled", Value::from(current.logging))?;
         changed = true;
@@ -361,6 +422,9 @@ note = \"keep\"
                 speed: 100,
                 loop_track: true,
                 waves: false,
+                cache_enabled: true,
+                cache_threshold_ms: DEFAULT_THRESHOLD_MS,
+                cache_limit_bytes: DEFAULT_LIMIT_BYTES,
                 logging: false,
             }
         );
@@ -416,6 +480,9 @@ loop_track = \"yes\"
 
 [waveform]
 visible = false
+cache_enabled = \"on\"
+cache_threshold_seconds = -0.5
+cache_limit_bytes = -1
 ";
         let loaded = parse(text);
         assert!(!loaded.syntax_error);
@@ -425,11 +492,17 @@ visible = false
         assert_eq!(loaded.settings.speed, 100);
         assert!(!loaded.settings.loop_track);
         assert!(!loaded.settings.waves);
+        assert!(loaded.settings.cache_enabled);
+        assert_eq!(loaded.settings.cache_threshold_ms, DEFAULT_THRESHOLD_MS);
+        assert_eq!(loaded.settings.cache_limit_bytes, DEFAULT_LIMIT_BYTES);
         let notice = loaded.notice.unwrap();
         assert!(notice.contains("audio.output_device"));
         assert!(notice.contains("playback.volume_percent"));
         assert!(notice.contains("playback.speed"));
         assert!(notice.contains("playback.loop_track"));
+        assert!(notice.contains("waveform.cache_enabled"));
+        assert!(notice.contains("waveform.cache_threshold_seconds"));
+        assert!(notice.contains("waveform.cache_limit_bytes"));
     }
 
     #[test]
@@ -448,6 +521,9 @@ visible = false
             speed: 25,
             loop_track: true,
             waves: false,
+            cache_enabled: false,
+            cache_threshold_ms: 2500,
+            cache_limit_bytes: 64 * 1024 * 1024,
             logging: false,
         };
         assert!(save_changes_to(&path, &initial, &next).unwrap());

@@ -49,7 +49,7 @@
 
 ## 設定ファイルの例
 
-[TOML](https://toml.io/en/v1.0.0) では `[playback]` などの見出しで項目をグループ化する。現在の試作では `audio.output_device`・`playback.volume_percent`・`playback.muted`・`playback.speed`・`playback.loop_track`・`waveform.visible` を起動時に復元し、変更があった項目だけを終了時に保存する。`logging.enabled` は切り替え時に保存する。`cache_threshold_seconds` は今後の実装対象。
+[TOML](https://toml.io/en/v1.0.0) では `[playback]` などの見出しで項目をグループ化する。現在の試作では `audio.output_device`・`playback.volume_percent`・`playback.muted`・`playback.speed`・`playback.loop_track`・`waveform.visible`・`waveform.cache_enabled`・`waveform.cache_threshold_seconds`・`waveform.cache_limit_bytes` を起動時に復元し、変更があった項目だけを終了時に保存する。`logging.enabled` は切り替え時に保存する。
 
 ```toml
 [audio]
@@ -64,7 +64,9 @@ loop_track = false  # 1曲ループ。範囲ループ（A〜B）は保存しな�
 
 [waveform]
 visible = true
+cache_enabled = true
 cache_threshold_seconds = 1.0  # 概要の生成時間がこの秒数以上なら保存
+cache_limit_bytes = 536870912  # 波形キャッシュの上限（既定 512 MiB）
 
 [logging]
 enabled = false  # オンにするとデバッグ用のログを保存。自動削除なし

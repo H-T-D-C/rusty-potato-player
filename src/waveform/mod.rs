@@ -1,8 +1,16 @@
+pub mod cache;
+
 use crate::audio::decoder::{Result, Source};
+use cache::{CacheConfig, CachedOverview};
 use slint::{Rgb8Pixel, SharedPixelBuffer};
 use std::{
     path::Path,
-    sync::mpsc::{Receiver, TryRecvError},
+    sync::{
+        Arc,
+        atomic::AtomicU64,
+        atomic::Ordering,
+        mpsc::{Receiver, TryRecvError},
+    },
     time::{Duration, Instant},
 };
 
@@ -86,6 +94,7 @@ pub struct Images {
     pub main: Pixels,
     pub mini: Option<Pixels>,
     pub complete: bool,
+    pub from_cache: bool,
     pub kbps: Option<u32>,
     pub percent: u64,
 }
@@ -136,6 +145,15 @@ impl Overview {
             frames_per_peak,
             frames: 0,
             total,
+        }
+    }
+
+    fn from_cached(cached: CachedOverview) -> Self {
+        Self {
+            peaks: cached.peaks,
+            frames_per_peak: cached.frames_per_peak,
+            frames: cached.total_frames,
+            total: cached.total_frames,
         }
     }
 
@@ -227,17 +245,32 @@ fn detail(
     Ok(Some(bars))
 }
 
-pub fn analyze(path: &Path, rx: Receiver<View>, send: impl Fn(Images)) -> Result<()> {
+pub fn analyze(
+    path: &Path,
+    rx: Receiver<View>,
+    cache_config: Option<CacheConfig>,
+    cache_epoch: Arc<AtomicU64>,
+    mut send: impl FnMut(Images),
+) -> Result<()> {
     let Ok(mut view) = rx.recv() else {
         return Ok(());
     };
+    let start_epoch = cache_epoch.load(Ordering::Acquire);
     let mut source = Source::open(path, None)?;
     let info = source.info;
-    let mut overview = Overview::new(info.frames);
+    let (mut overview, mut complete, from_cache) = match cache_config
+        .as_ref()
+        .and_then(|cfg| cache::load(cfg, path, info.frames, info.rate))
+    {
+        Some(cached) => (Overview::from_cached(cached), true, true),
+        None => (Overview::new(info.frames), false, false),
+    };
+    let scan_start = Instant::now();
+    let mut scan_elapsed = None;
+    let mut saved_cache = from_cache;
     let mut interval = Duration::from_millis(24);
     let mut last = Instant::now();
     let mut last_width = 0;
-    let mut complete = false;
     let mut kbps = None;
     loop {
         if !complete {
@@ -245,6 +278,7 @@ pub fn analyze(path: &Path, rx: Receiver<View>, send: impl Fn(Images)) -> Result
                 overview.push(pcm, info.channels);
             } else {
                 kbps = source.average_kbps();
+                scan_elapsed = Some(scan_start.elapsed());
                 complete = true;
             }
         }
@@ -306,9 +340,22 @@ pub fn analyze(path: &Path, rx: Receiver<View>, send: impl Fn(Images)) -> Result
             main,
             mini,
             complete,
+            from_cache,
             kbps,
             percent: (overview.frames.saturating_mul(100) / info.frames).min(99),
         });
+        if complete && !saved_cache {
+            saved_cache = true;
+            if let (Some(cfg), Some(elapsed)) = (&cache_config, scan_elapsed) {
+                let snapshot = CachedOverview {
+                    total_frames: info.frames,
+                    sample_rate: info.rate,
+                    frames_per_peak: overview.frames_per_peak,
+                    peaks: overview.peaks.clone(),
+                };
+                let _ = cache::save(cfg, path, &snapshot, elapsed, &cache_epoch, start_epoch);
+            }
+        }
         last = Instant::now();
         if complete {
             let Ok(new) = rx.recv() else { return Ok(()) };
@@ -396,5 +443,100 @@ mod tests {
         view.pan_from(0.2, 0.2, -0.5);
         assert!((view.start - 0.0).abs() < 1e-8);
         assert!((view.span - 0.2).abs() < 1e-8);
+    }
+
+    #[test]
+    fn analyze_saves_and_reuses_cache_and_recovers_from_corrupt_file() {
+        use std::{
+            fs,
+            sync::mpsc,
+            time::{SystemTime, UNIX_EPOCH},
+        };
+
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "rusty-potato-analyze-cache-{}-{stamp}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let wav_path = dir.join("sample.wav");
+        let frames = 2400u32;
+        let size = frames * 2;
+        let mut wav = b"RIFF".to_vec();
+        wav.extend((36 + size).to_le_bytes());
+        wav.extend(b"WAVEfmt ");
+        wav.extend(16u32.to_le_bytes());
+        wav.extend([1, 0, 1, 0]);
+        wav.extend(48000u32.to_le_bytes());
+        wav.extend(96000u32.to_le_bytes());
+        wav.extend([2, 0, 16, 0]);
+        wav.extend(b"data");
+        wav.extend(size.to_le_bytes());
+        for i in 0..frames as i16 {
+            wav.extend((i.wrapping_mul(10)).to_le_bytes());
+        }
+        fs::write(&wav_path, wav).unwrap();
+
+        let cache_dir = dir.join("cache");
+        let cfg = CacheConfig {
+            dir: cache_dir.clone(),
+            enabled: true,
+            threshold: Duration::ZERO,
+            limit_bytes: 1024 * 1024,
+        };
+        let epoch = Arc::new(AtomicU64::new(0));
+
+        // 1st run: scans source and writes .wfp cache.
+        let (tx, rx) = mpsc::channel();
+        tx.send(View::default()).unwrap();
+        let mut hold = Some(tx);
+        let mut first = Vec::new();
+        analyze(&wav_path, rx, Some(cfg.clone()), epoch.clone(), |img| {
+            if img.complete {
+                hold.take();
+            }
+            first.push(img);
+        })
+        .unwrap();
+        assert!(first.last().unwrap().complete);
+        assert!(!first.last().unwrap().from_cache);
+
+        // 2nd run: loads directly from .wfp cache without rescanning.
+        let (tx, rx) = mpsc::channel();
+        tx.send(View::default()).unwrap();
+        let mut hold = Some(tx);
+        let mut second = Vec::new();
+        analyze(&wav_path, rx, Some(cfg.clone()), epoch.clone(), |img| {
+            if img.complete {
+                hold.take();
+            }
+            second.push(img);
+        })
+        .unwrap();
+        assert_eq!(second.len(), 1);
+        assert!(second[0].complete);
+        assert!(second[0].from_cache);
+
+        // 3rd run with corrupted cache: falls back cleanly to rescanning.
+        let wfp = cache_dir.join(format!("{}.wfp", cache::key_for_path(&wav_path)));
+        fs::write(&wfp, b"corrupt").unwrap();
+        let (tx, rx) = mpsc::channel();
+        tx.send(View::default()).unwrap();
+        let mut hold = Some(tx);
+        let mut third = Vec::new();
+        analyze(&wav_path, rx, Some(cfg), epoch, |img| {
+            if img.complete {
+                hold.take();
+            }
+            third.push(img);
+        })
+        .unwrap();
+        assert!(third.last().unwrap().complete);
+        assert!(!third.last().unwrap().from_cache);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
