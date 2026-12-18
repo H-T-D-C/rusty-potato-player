@@ -2,7 +2,10 @@
 
 mod app;
 mod audio;
+mod dialog;
+mod logger;
 mod playback;
+mod settings;
 mod waveform;
 
 slint::include_modules!();

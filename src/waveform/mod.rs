@@ -44,6 +44,7 @@ pub struct Images {
     pub main: Pixels,
     pub mini: Option<Pixels>,
     pub complete: bool,
+    pub percent: u64,
 }
 
 fn render(
@@ -63,6 +64,9 @@ fn render(
         let (lo, hi) = group.iter().fold((1f32, -1f32), |(low, high), &(a, b)| {
             (low.min(a), high.max(b))
         });
+        if lo > hi {
+            continue;
+        }
         let top = (center - hi * center).round() as usize;
         let bottom = (center - lo * center).round() as usize;
         for y in top.min(height - 1)..bottom.max(top + 1).min(height) {
@@ -73,17 +77,62 @@ fn render(
     pixels
 }
 
-fn overview(peaks: &[u8], view: View) -> Vec<(f32, f32)> {
-    let col =
-        |i: usize| (view.start + view.span * i as f64 / view.width as f64) * peaks.len() as f64;
-    (0..view.width)
-        .map(|i| {
-            let from = (col(i) as usize).min(peaks.len() - 1);
-            let to = (col(i + 1).ceil() as usize).clamp(from + 1, peaks.len());
-            let v = *peaks[from..to].iter().max().unwrap() as f32 / 255.;
-            (-v, v)
-        })
-        .collect()
+// Stable source-frame boundaries across decoder packets, zoom levels and resizes.
+struct Overview {
+    peaks: Vec<u8>,
+    frames_per_peak: u64,
+    frames: u64,
+    total: u64,
+}
+
+impl Overview {
+    fn new(total: u64) -> Self {
+        let frames_per_peak = total.div_ceil(65_536).next_power_of_two();
+        Self {
+            peaks: vec![0; total.div_ceil(frames_per_peak) as usize],
+            frames_per_peak,
+            frames: 0,
+            total,
+        }
+    }
+
+    fn push(&mut self, mut samples: &[f32], channels: usize) {
+        while !samples.is_empty() && self.frames < self.total {
+            let index = (self.frames / self.frames_per_peak) as usize;
+            let remaining = self.frames_per_peak - self.frames % self.frames_per_peak;
+            let n = remaining
+                .min(self.total - self.frames)
+                .min((samples.len() / channels) as u64);
+            if n == 0 {
+                break;
+            }
+            let (chunk, tail) = samples.split_at(n as usize * channels);
+            // Quantize once per group. A short packet can end in the middle of a peak.
+            let peak = chunk
+                .iter()
+                .fold(0f32, |acc, &sample| acc.max(sample.abs()));
+            self.peaks[index] = self.peaks[index].max((peak * 255.).round() as u8);
+            self.frames += n;
+            samples = tail;
+        }
+    }
+
+    fn bars(&self, view: View) -> Vec<(f32, f32)> {
+        let scale = self.total as f64 / self.frames_per_peak as f64;
+        let col = |i: usize| (view.start + view.span * i as f64 / view.width as f64) * scale;
+        let filled = self.frames.div_ceil(self.frames_per_peak) as usize;
+        (0..view.width)
+            .map(|i| {
+                let from = (col(i) as usize).min(self.peaks.len() - 1);
+                if from >= filled {
+                    return (1., -1.);
+                }
+                let to = (col(i + 1).ceil() as usize).clamp(from + 1, filled);
+                let v = *self.peaks[from..to].iter().max().unwrap() as f32 / 255.;
+                (-v, v)
+            })
+            .collect()
+    }
 }
 
 fn detail(
@@ -141,24 +190,15 @@ pub fn analyze(path: &Path, rx: Receiver<View>, send: impl Fn(Images)) -> Result
     };
     let mut source = Source::open(path)?;
     let info = source.info;
-    let mut peaks = vec![0u8; info.frames.min(65536) as usize];
-    let mut frame = 0u64;
+    let mut overview = Overview::new(info.frames);
+    let mut interval = Duration::from_millis(24);
     let mut last = Instant::now();
     let mut last_width = 0;
     let mut complete = false;
     loop {
         if !complete {
             if let Some(pcm) = source.next()? {
-                for samples in pcm.chunks_exact(info.channels) {
-                    let bin = (frame * peaks.len() as u64 / info.frames) as usize;
-                    if bin >= peaks.len() {
-                        break;
-                    }
-                    for sample in samples {
-                        peaks[bin] = peaks[bin].max((sample.abs() * 255.).round() as u8);
-                    }
-                    frame += 1;
-                }
+                overview.push(pcm, info.channels);
             } else {
                 complete = true;
             }
@@ -170,18 +210,16 @@ pub fn analyze(path: &Path, rx: Receiver<View>, send: impl Fn(Images)) -> Result
                 Err(TryRecvError::Empty) => break,
             }
         }
-        if !complete && last.elapsed() < Duration::from_millis(120) {
+        if !complete && last.elapsed() < interval {
             continue;
         }
+        interval = Duration::from_millis(100);
         let mini = if !complete || last_width != view.width {
             Some(render(
-                &overview(
-                    &peaks,
-                    View {
-                        width: view.width,
-                        ..Default::default()
-                    },
-                ),
+                &overview.bars(View {
+                    width: view.width,
+                    ..Default::default()
+                }),
                 16,
                 Rgb8Pixel::new(60, 60, 60),
                 Rgb8Pixel::new(130, 136, 145),
@@ -194,7 +232,8 @@ pub fn analyze(path: &Path, rx: Receiver<View>, send: impl Fn(Images)) -> Result
             last_width = view.width;
         }
         let bars = if complete
-            && (view.span * (peaks.len() as f64) < view.width as f64
+            && (view.span * (info.frames as f64 / overview.frames_per_peak as f64)
+                < view.width as f64
                 || view.span * info.frames as f64 <= info.rate as f64)
         {
             let mut next = None;
@@ -208,7 +247,7 @@ pub fn analyze(path: &Path, rx: Receiver<View>, send: impl Fn(Images)) -> Result
                 }
             }
         } else {
-            overview(&peaks, view)
+            overview.bars(view)
         };
         let main = render(
             &bars,
@@ -222,6 +261,7 @@ pub fn analyze(path: &Path, rx: Receiver<View>, send: impl Fn(Images)) -> Result
             main,
             mini,
             complete,
+            percent: (overview.frames.saturating_mul(100) / info.frames).min(99),
         });
         last = Instant::now();
         if complete {
@@ -234,6 +274,20 @@ pub fn analyze(path: &Path, rx: Receiver<View>, send: impl Fn(Images)) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn partial_packets_preserve_both_channels_and_the_last_peak() {
+        let mut overview = Overview::new(131_073);
+        assert_eq!(overview.frames_per_peak, 4);
+        overview.push(&[0.25, -0.8, 0.7, 0.1], 2);
+        assert_eq!(overview.bars(View::default())[799], (1., -1.));
+        overview.push(&[0., 0., 0., 0., 0.5, -0.5], 2);
+        assert_eq!(&overview.peaks[..2], &[204, 128]);
+        overview.push(&vec![0.; 2 * (131_072 - 5)], 2);
+        overview.push(&[0., -1.], 2);
+        assert_eq!(overview.bars(View::default())[799], (-1., 1.));
+        assert_eq!(overview.peaks.len(), 32_769);
+    }
+
     #[test]
     fn pages_follow_right_edge_and_end_at_track_end() {
         let mut view = View {

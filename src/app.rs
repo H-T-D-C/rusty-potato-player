@@ -1,24 +1,48 @@
 use crate::{
     Player,
     audio::{self, Command, Event, decoder::Info},
+    dialog::{self, AUDIO_EXTENSIONS},
+    logger::Logger,
     playback::{Transport, time},
+    settings,
     waveform::{self, Images, View},
 };
 use slint::{
     ComponentHandle, Image,
-    winit_030::{WinitWindowAccessor, winit::window::ResizeDirection},
+    winit_030::{
+        EventResult, WinitWindowAccessor,
+        winit::{event::WindowEvent, window::ResizeDirection},
+    },
 };
 use std::{
     cell::RefCell,
-    path::PathBuf,
+    path::{Path, PathBuf},
     rc::Rc,
     sync::mpsc::{self, Sender},
     thread::{self, JoinHandle},
+    time::Instant,
 };
 
+// Windows sends a hover batch followed by a drop event for each file.
+fn dropped_track<'a>(event: &'a WindowEvent, accepted: &mut bool) -> Option<&'a Path> {
+    match event {
+        WindowEvent::HoveredFile(_) | WindowEvent::HoveredFileCancelled => *accepted = false,
+        WindowEvent::DroppedFile(path) if !*accepted => {
+            let ext = path.extension()?.to_str()?;
+            if AUDIO_EXTENSIONS.iter().any(|e| e.eq_ignore_ascii_case(ext)) {
+                *accepted = true;
+                return Some(path);
+            }
+        }
+        _ => {}
+    }
+    None
+}
+
 enum Update {
-    Player(u64, Event),
-    Wave(u64, Images),
+    Picked(Instant, windows_core::Result<Option<dialog::Selection>>),
+    Player(u64, Event, Instant),
+    Wave(u64, Images, Instant),
     WaveError(u64),
 }
 
@@ -34,6 +58,11 @@ struct App {
     state: Transport,
     view: View,
     speed: i32,
+    logger: Option<Logger>,
+    opened: Instant,
+    audio_started: bool,
+    wave_complete: bool,
+    picking: bool,
 }
 
 fn notify(ui: &slint::Weak<Player>, tx: &Sender<Update>, event: Update) {
@@ -51,11 +80,61 @@ fn volume(ui: &Player) -> u32 {
 }
 
 impl App {
-    fn open(&mut self, ui: &Player, path: PathBuf) {
+    fn mark(&self, stage: &'static str, when: Instant) {
+        if let Some(log) = &self.logger {
+            log.mark(self.track, stage, self.opened, when);
+        }
+    }
+
+    fn set_logging(&mut self, ui: &Player, enabled: bool) {
+        if let Some(log) = self.logger.take() {
+            log.close();
+        }
+        if enabled {
+            match Logger::start(ui.as_weak()) {
+                Ok(log) => self.logger = Some(log),
+                Err(_) => ui.set_notice("ログを作成できません。保存先を確認してください".into()),
+            }
+        }
+        ui.set_logging(self.logger.is_some());
+    }
+
+    fn pick_file(&mut self, ui: &Player) {
+        if self.picking {
+            return;
+        }
+        let start = Instant::now();
+        let weak = ui.as_weak();
+        let tx = self.updates.clone();
+        let result = dialog::pick(ui.window(), self.logger.is_some(), move |selection| {
+            notify(&weak, &tx, Update::Picked(start, selection));
+        });
+        self.picking = result.is_ok();
+        if result.is_err() {
+            ui.set_notice("ファイル選択を開始できませんでした".into());
+        }
+    }
+
+    fn selected(&mut self, ui: &Player, start: Instant, selection: dialog::Selection) {
+        if let Some(log) = &self.logger {
+            let id = self.track + 1;
+            log.mark(id, "picker_including_user_input", start, Instant::now());
+            if let Some(confirmed) = selection.confirmed {
+                log.mark(id, "picker_after_confirmation", confirmed, selection.closed);
+            }
+            log.mark(id, "picker_get_path", selection.closed, selection.ready);
+        }
+        self.open(ui, selection.path, "open_picker");
+    }
+
+    fn open(&mut self, ui: &Player, path: PathBuf, origin: &'static str) {
+        self.opened = Instant::now();
+        self.audio_started = false;
         self.audio = None;
         self.clear_wave(ui);
         self.workers.retain(|t| !t.is_finished());
         self.track += 1;
+        self.mark(origin, self.opened);
         self.info = None;
         self.path = path.clone();
         self.state = Transport {
@@ -88,7 +167,7 @@ impl App {
         let weak = ui.as_weak();
         self.workers.push(thread::spawn(move || {
             audio::play(&path, rx, gain, speed, |msg| {
-                notify(&weak, &updates, Update::Player(id, msg))
+                notify(&weak, &updates, Update::Player(id, msg, Instant::now()))
             });
         }));
     }
@@ -106,6 +185,8 @@ impl App {
             return;
         }
         ui.set_wave_status("波形を解析中…".into());
+        self.wave_complete = false;
+        self.mark("wave_start", Instant::now());
         let id = self.wave_id;
         let path = self.path.clone();
         let updates = self.updates.clone();
@@ -115,7 +196,7 @@ impl App {
         self.refresh(ui);
         self.workers.push(thread::spawn(move || {
             if waveform::analyze(&path, rx, |images| {
-                notify(&weak, &updates, Update::Wave(id, images))
+                notify(&weak, &updates, Update::Wave(id, images, Instant::now()))
             })
             .is_err()
             {
@@ -166,8 +247,17 @@ impl App {
 
     fn update(&mut self, ui: &Player, msg: Update) {
         match msg {
-            Update::Player(id, event) if id == self.track => match event {
+            Update::Picked(start, result) => {
+                self.picking = false;
+                match result {
+                    Ok(Some(selection)) => self.selected(ui, start, selection),
+                    Ok(None) => {}
+                    Err(_) => ui.set_notice("ファイルを選択できませんでした".into()),
+                }
+            }
+            Update::Player(id, event, when) if id == self.track => match event {
                 Event::Opened(info) => {
+                    self.mark("source_ready", when);
                     self.info = Some(info);
                     let seconds = info.frames / info.rate as u64;
                     ui.set_long_track(seconds >= 3600);
@@ -184,6 +274,7 @@ impl App {
                     );
                     self.start_wave(ui);
                 }
+                Event::OutputReady => self.mark("output_ready", when),
                 Event::Progress {
                     serial,
                     frame,
@@ -193,6 +284,10 @@ impl App {
                     let follow = prev >= ui.get_start() && prev < ui.get_start() + ui.get_span();
                     if !self.state.update(serial, frame, ended) {
                         return;
+                    }
+                    if !self.audio_started && frame > 0 && serial == 0 {
+                        self.audio_started = true;
+                        self.mark("first_output_progress", when);
                     }
                     if ended && ui.get_looping() {
                         self.transport(ui, Some(0), true);
@@ -210,6 +305,7 @@ impl App {
                     }
                 }
                 Event::Error(text) => {
+                    self.mark("playback_error", when);
                     ui.set_ready(false);
                     ui.set_playing(false);
                     self.state.playing = false;
@@ -228,16 +324,28 @@ impl App {
                     .into(),
                 ),
             },
-            Update::Wave(id, img) if id == self.wave_id => {
+            Update::Wave(id, img, when) if id == self.wave_id => {
+                if ui.get_waveform().size().width == 0 && self.view == img.view {
+                    self.mark("first_wave", when);
+                }
+                if img.complete && !self.wave_complete {
+                    self.wave_complete = true;
+                    self.mark("wave_complete", when);
+                }
                 if let Some(mini) = img.mini {
                     ui.set_overview(Image::from_rgb8(mini));
                 }
                 if self.view == img.view {
                     ui.set_waveform(Image::from_rgb8(img.main));
-                    ui.set_wave_status(if img.complete { "" } else { "解析中…" }.into());
+                    ui.set_wave_status(if img.complete {
+                        "".into()
+                    } else {
+                        format!("解析中… {}%", img.percent).into()
+                    });
                 }
             }
             Update::WaveError(id) if id == self.wave_id => {
+                self.mark("wave_error", Instant::now());
                 ui.set_wave_status("波形を表示できません".into())
             }
             _ => {}
@@ -382,7 +490,17 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
         state: Transport::default(),
         view: View::default(),
         speed: 100,
+        logger: None,
+        opened: Instant::now(),
+        audio_started: false,
+        wave_complete: false,
+        picking: false,
     }));
+    match settings::logging() {
+        Ok(true) => app.borrow_mut().set_logging(&ui, true),
+        Err(_) => ui.set_notice("settings.toml を読み込めません。既定値を使用します".into()),
+        _ => {}
+    }
     let state = app.clone();
     let weak = ui.as_weak();
     ui.on_wake(move || {
@@ -400,12 +518,12 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
             return;
         };
         match cmd.as_str() {
-            "open" => {
-                if let Some(path) = rfd::FileDialog::new()
-                    .add_filter("音声ファイル", &["wav", "mp3", "flac", "ogg"])
-                    .pick_file()
-                {
-                    state.borrow_mut().open(&ui, path);
+            "open" => state.borrow_mut().pick_file(&ui),
+            "logging" => {
+                ui.set_notice("".into());
+                state.borrow_mut().set_logging(&ui, !ui.get_logging());
+                if settings::save_logging(ui.get_logging()).is_err() {
+                    ui.set_notice("ログ設定を保存できません。今回の起動中のみ適用します".into());
                 }
             }
             "exit" => {
@@ -422,16 +540,7 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
                     };
                 });
             }
-            "about" => {
-                rfd::MessageDialog::new()
-                    .set_title("Rusty Potato Player")
-                    .set_description(concat!(
-                        "Rusty Potato Player ",
-                        env!("CARGO_PKG_VERSION"),
-                        "\nRust + Slint"
-                    ))
-                    .show();
-            }
+            "about" => dialog::about(ui.window()),
             _ => state.borrow_mut().action(&ui, &cmd),
         }
     });
@@ -473,8 +582,22 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
         }
     });
     ui.show()?;
+    let state = app.clone();
+    let weak = ui.as_weak();
+    let mut accepted = false;
+    ui.window().on_winit_window_event(move |_, event| {
+        if let Some(path) = dropped_track(event, &mut accepted)
+            && let Some(ui) = weak.upgrade()
+        {
+            let mut app = state.borrow_mut();
+            if !app.picking {
+                app.open(&ui, path.to_owned(), "open_drop");
+            }
+        }
+        EventResult::Propagate
+    });
     if let Some(path) = path {
-        app.borrow_mut().open(&ui, path);
+        app.borrow_mut().open(&ui, path, "open_argument");
     }
     let result = slint::run_event_loop();
     let mut app = app.borrow_mut();
@@ -483,5 +606,32 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
     for worker in app.workers.drain(..) {
         let _ = worker.join();
     }
+    if let Some(log) = app.logger.take() {
+        log.close();
+    }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use WindowEvent::{DroppedFile, HoveredFile, HoveredFileCancelled};
+
+    #[test]
+    fn drop_opens_only_the_first_supported_file_per_drag() {
+        let mut accepted = false;
+        let mut drop_event = |event| dropped_track(&event, &mut accepted).map(Path::to_owned);
+        let track = PathBuf::from("テスト音源.MP3");
+        assert_eq!(drop_event(HoveredFile(track.clone())), None);
+        assert_eq!(drop_event(DroppedFile("cover.png".into())), None);
+        assert_eq!(drop_event(DroppedFile("folder".into())), None);
+        assert_eq!(drop_event(DroppedFile(track.clone())), Some(track));
+        assert_eq!(drop_event(DroppedFile("second.wav".into())), None);
+        assert_eq!(drop_event(HoveredFile("third.flac".into())), None);
+        assert_eq!(
+            drop_event(DroppedFile("third.flac".into())),
+            Some("third.flac".into())
+        );
+        assert_eq!(drop_event(HoveredFileCancelled), None);
+    }
 }

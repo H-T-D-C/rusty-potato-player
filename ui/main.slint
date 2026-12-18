@@ -51,13 +51,14 @@ export component Player inherits Window {
     background: #1e1e1e;
     default-font-family: "Yu Gothic UI";
     in property <string> track: "再生するファイルがありません";
-    in property <string> info;
+    in property <string> info: "ここにドロップ、または Ctrl+O";
     in property <string> notice;
     in property <string> elapsed: "00:00";
     in property <string> duration: "00:00";
     in property <string> range-label;
     in property <string> speed-label: "1.00x";
     in property <bool> long-track;
+    in property <bool> logging;
     in property <bool> ready;
     in property <bool> playing;
     in property <bool> muted;
@@ -201,7 +202,7 @@ export component Player inherits Window {
         menu == 0 ? [{name:"開く…       Ctrl+O",cmd:"open"},{name:"終了",cmd:"exit"}] :
         menu == 1 ? [{name:playing ? "一時停止" : "再生",cmd:"play"},{name:"停止",cmd:"stop"},{name:"先頭へ戻る",cmd:"home"},{name:"速度を上げる    D",cmd:"faster"},{name:"速度を下げる    A",cmd:"slower"},{name:"等速に戻す      S",cmd:"normal"},{name:"1曲ループ切替   L",cmd:"loop"}] :
         menu == 2 ? [{name:waves ? "波形を隠す    W" : "波形を表示    W",cmd:"waves"},{name:"拡大",cmd:"zoom-in"},{name:"縮小",cmd:"zoom-out"},{name:"曲全体を表示",cmd:"full"}] :
-        [{name:"ミュート切替    M",cmd:"mute"},{name:"バージョン情報",cmd:"about"}];
+        [{name:"ミュート切替    M",cmd:"mute"},{name:root.logging ? "計測ログ: オン" : "計測ログ: オフ",cmd:"logging"},{name:"バージョン情報",cmd:"about"}];
     if menu >= 0: Rectangle {
         TouchArea {clicked => {root.menu = -1;}}
         Rectangle {

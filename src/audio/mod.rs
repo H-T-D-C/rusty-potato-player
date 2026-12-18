@@ -23,6 +23,7 @@ pub enum Command {
 
 pub enum Event {
     Opened(Info),
+    OutputReady,
     Progress {
         serial: u64,
         frame: u64,
@@ -219,6 +220,7 @@ pub fn play(
         let source = Source::open(path)?;
         send(Event::Opened(source.info));
         let mut player = Player::open(source, volume, speed)?;
+        send(Event::OutputReady);
         player.run(commands, &send)
     };
     if let Err(e) = run() {
