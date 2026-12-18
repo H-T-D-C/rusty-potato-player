@@ -8,11 +8,13 @@ Windows x64 のポータブル配布を前提に、Slint、Symphonia、CPAL に�
 | --- | --- | --- |
 | 最初の再生試作 | rtrb | 再生ワーカーから CPAL へ、事前に確保した領域で音声を渡せる |
 | 出力周波数の変換・変速 | rubato の Sinc 256 + Linear | 変換と音程も変わる変速をまとめて扱える。等速かつ周波数が一致すれば処理を省く |
-| ファイル選択 | rfd | Windows 標準のファイル選択を少ないコードで呼べる |
+| ファイル選択 | windows、windows-core | Windows 標準の画面で選択確定の通知を受け取り、終了処理と再生開始を分離できる |
 | 設定画面 | toml_edit | 手書きのコメントや並び順を保ちやすい |
 | 波形キャッシュ | xxhash-rust の xxh3 機能 | 曲のパスから再起動後も同じファイル名を作る。音源全体の読み直しは不要 |
 
 ## 再生制御と出力
+
+試作では Slint のソフトウェア描画と Winit を有効にした。タイトルバーの移動と右下のリサイズには Winit のウィンドウ操作を使うため、Slint を 1.19 系に固定した。rubato には `audioadapter-buffers` を介してステレオのバッファを渡す。これは rubato も利用している依存先で、アプリから直接使うために明記した。
 
 Symphonia でデコードし、必要なときだけ再生ワーカーで変換する。変換した音声はリングバッファに入れ、CPAL の出力コールバックが取り出す。波形解析には変速前の音源を使う。
 
@@ -49,7 +51,7 @@ Symphonia でデコードし、必要なときだけ再生ワーカーで変換�
 | [native-dialog](https://docs.rs/native-dialog/latest/native_dialog/) | ファイル選択とメッセージ表示をまとめられる | Windows の DPI 対応やマニフェスト設定を確認する。今回必要な機能は rfd と重なる |
 | [windows](https://github.com/microsoft/windows-rs) から [IFileOpenDialog](https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nn-shobjidl_core-ifileopendialog) を直接利用 | Windows 固有の動作を細かく制御できる。将来タスクバー連携にも使える | COM の初期化やエラー処理を自分で扱う。コード量が増え、配布物が小さくなる保証はない |
 
-まず rfd で再生中の選択・キャンセル、親画面への復帰、異なる DPI の画面間の移動を試す。Windows 固有の連携が必要になった時点で windows の直接利用を再検討する。
+試作では rfd 0.15.4 を使った。選択確定後に数秒待った事例を調べるため、Slint 経由で利用していた windows と windows-core を直接使う。rfd の非同期処理はダイアログの解放と COM の終了処理を済ませてから結果を通知する。変更後は専用スレッドで Show の成功を確認してパスを取得した時点で UI に通知する。計測時だけ IFileDialogEvents の OnFileOk を監視する。バージョン表示も MessageBoxW に移し、rfd への依存を外した。
 
 ## 設定と波形キャッシュ
 

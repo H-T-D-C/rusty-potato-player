@@ -1,0 +1,364 @@
+export { SettingsWindow } from "settings.slint";
+
+component Label inherits Text {
+    color: #dcdcdc;
+    font-size: 11px;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+component Button inherits Rectangle {
+    in property <string> caption;
+    in property <bool> active: true;
+    in property <bool> danger;
+    in property <bool> transport;
+    in property <bool> left-align;
+    callback hit();
+    background: area.pressed ? #46643c : area.has-hover && active ? (danger ? #7a2020 : #3c3c3c) : transparent;
+    border-radius: 2px;
+    accessible-role: button;
+    accessible-label: caption;
+    Label {
+        x: root.left-align ? 8px : 0px;
+        width: root.left-align ? parent.width - 16px : parent.width;
+        text: root.caption;
+        horizontal-alignment: root.left-align ? left : center;
+        font-size: root.transport || root.danger ? 16px : 11px;
+        font-family: root.transport ? "Segoe UI Symbol" : "Yu Gothic UI";
+        color: root.active ? #dcdcdc : #757575;
+    }
+    area := TouchArea { enabled: root.active; clicked => { root.hit(); } }
+}
+
+component DragBar inherits TouchArea {
+    callback drag(float, bool);
+    callback select(float, float);
+    in property <bool> allow-selection;
+    in-out property <bool> selecting;
+    out property <float> anchor;
+    in property <length> inset: 0px;
+    out property <float> fraction: clamp((self.mouse-x - inset) / (self.width - 2 * inset), 0, 1);
+    pointer-event(e) => {
+        if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+            self.selecting = self.allow-selection && e.modifiers.shift;
+            if (self.selecting) { self.anchor = self.fraction; }
+            else { self.drag(self.fraction, false); }
+        }
+        if ((e.button == PointerEventButton.left && e.kind == PointerEventKind.up) || e.kind == PointerEventKind.cancel) {
+            if (self.selecting) {
+                self.selecting = false;
+                if (e.kind == PointerEventKind.up) { self.select(self.anchor, self.fraction); }
+            } else { self.drag(self.fraction, true); }
+        }
+    }
+    moved => { if (self.pressed && !self.selecting) { self.drag(self.fraction, false); } }
+}
+
+export component Player inherits Window {
+    title: "Rusty Potato Player";
+    icon: @image-url("../assets/icons/potato.png");
+    preferred-width: 900px;
+    preferred-height: root.base-height;
+    min-width: 500px;
+    min-height: root.base-height;
+    no-frame: true;
+    background: #1e1e1e;
+    default-font-family: "Yu Gothic UI";
+    in property <string> track: "再生するファイルがありません";
+    in property <string> artist;
+    in property <int> kbps;
+    in property <string> channels;
+    in property <string> info: "ここにドロップ、または Ctrl+O";
+    in property <string> notice;
+    in property <string> elapsed: "00:00";
+    in property <string> duration: "00:00";
+    in property <string> range-label;
+    in property <string> speed-label: "1.00x";
+    in property <bool> long-track;
+    in property <bool> logging;
+    in property <bool> ready;
+    in property <bool> playing;
+    in property <bool> muted;
+    in property <bool> looping;
+    in property <bool> range-active;
+    in property <float> loop-a: -1;
+    in property <float> loop-b: -1;
+    in property <string> loop-info;
+    in-out property <bool> selecting;
+    in-out property <bool> panning;
+    in property <int> volume: 80;
+    in property <float> position;
+    in property <float> start;
+    in property <float> span: 1;
+    in property <image> waveform;
+    in property <image> overview;
+    in property <bool> waves: true;
+    in property <bool> minimap-visible: true;
+    in property <length> minimap-height: 16px;
+    in property <string> wave-status;
+    in property <[string]> device-labels;
+    private property <bool> show-minimap: root.waves && root.minimap-visible;
+    private property <length> base-height: !root.waves ? 160px : root.minimap-visible ? (214px + root.minimap-height) : 212px;
+    private property <length> side: long-track ? 68px : 44px;
+    out property <length> plot-width: self.width - 2 * side;
+    private property <int> menu: -1;
+    private property <bool> percent;
+    callback action(string);
+    callback select-device(int);
+    callback scrub(float, bool);
+    callback select-range(float, float);
+    callback minimap-drag(int, float, int);
+    callback gain(float);
+    callback scroll(int, bool);
+    callback refresh();
+    callback wake();
+    changed plot-width => { root.refresh(); }
+    forward-focus: keys;
+    keys := FocusScope {
+        key-pressed(e) => {
+            if (e.text == Key.Escape) { root.menu = -1; return accept; }
+            if (e.text == " ") {root.action("play"); return accept;}
+            if (e.text == Key.LeftArrow) {root.action("back"); return accept;}
+            if (e.text == Key.RightArrow) {root.action("forward"); return accept;}
+            if (e.text == ",") {root.action("nudge-back"); return accept;}
+            if (e.text == ".") {root.action("nudge-forward"); return accept;}
+            if (e.text == Key.UpArrow) {root.action("louder"); return accept;}
+            if (e.text == Key.DownArrow) {root.action("quieter"); return accept;}
+            if (e.text == Key.Home) {root.action("home"); return accept;}
+            if (e.text == Key.End) {root.action("stop"); return accept;}
+            if (e.modifiers.control && e.text == "o") {root.action("open"); return accept;}
+            if (e.text == "m") {root.action("mute"); return accept;}
+            if (e.text == "w") {root.action("waves"); return accept;}
+            if (e.text == "l") {root.action("loop"); return accept;}
+            if (e.text == "i") {root.action("loop-a"); return accept;}
+            if (e.text == "o") {root.action("loop-b"); return accept;}
+            if (e.text == "x") {root.action("loop-clear"); return accept;}
+            if (e.text == "a") {root.action("slower"); return accept;}
+            if (e.text == "d") {root.action("faster"); return accept;}
+            if (e.text == "s") {root.action("normal"); return accept;}
+            return reject;
+        }
+    }
+    Rectangle {
+        x: 1px; y: 1px; width: parent.width - 2px; height: 26px;
+        background: #2d2d2d;
+        Image {x: 9px; y: 5px; width: 16px; height: 16px; source: @image-url("../assets/icons/potato.png");}
+        TouchArea {
+            moved => { if (self.pressed) { root.action("move"); } }
+            double-clicked => { root.action("maximize"); }
+        }
+        for caption[i] in ["ファイル", "再生", "表示", "その他"]: Button {
+            x: i == 0 ? 32px : 48px + i * 43px;
+            width: i == 0 ? 59px : 43px;
+            caption: caption;
+            hit => {root.menu = i;}
+        }
+        Button {x: parent.width - 64px; width: 32px; caption: "─"; hit => {root.action("minimize");}}
+        Button {x: parent.width - 32px; width: 32px; caption: "×"; danger: true; hit => {root.action("exit");}}
+    }
+    Label {x: 9px; y: 31px; height: 18px; width: parent.width - 18px; text: root.track; font-size: 13px; font-weight: 600;}
+    Rectangle {
+        x: 9px; y: 49px; height: 16px;
+        width: root.waves && root.ready ? (parent.width - 150px) / 2 - 14px : parent.width - 18px;
+        private property <length> available: self.width - details.preferred-width - 12px;
+        artist-label := Label {
+            x: 0px;
+            width: root.artist != "" && parent.available >= 24px ? min(self.preferred-width, parent.available) : 0px;
+            text: root.artist; color: #969696;
+            visible: self.width > 0px;
+        }
+        if artist-label.width > 0px: Label {
+            x: artist-label.width; width: 12px; text: "|"; horizontal-alignment: center; color: #969696;
+        }
+        details := Label {
+            x: artist-label.width > 0px ? artist-label.width + 12px : 0px;
+            width: parent.width - self.x;
+            text: (root.kbps > 0 ? root.kbps + " kbps | " : "") + root.info
+                + (root.channels != "" && (root.artist == "" || parent.width >= 230px) ? " | " + root.channels : "");
+            color: #969696;
+        }
+    }
+    if waves: Rectangle {
+        x: root.side; y: 67px; width: root.plot-width; height: 56px;
+        background: #252525; clip: true;
+        Image {width: parent.width; height: parent.height; source: root.waveform; image-fit: fill;}
+        if root.selecting || root.loop-a >= 0: Rectangle {
+            private property <float> a: root.selecting ? min(wave-drag.anchor, wave-drag.fraction) : (root.loop-a - root.start) / root.span;
+            private property <float> b: root.selecting ? max(wave-drag.anchor, wave-drag.fraction) : (root.loop-b - root.start) / root.span;
+            private property <color> accent: root.selecting || root.range-active || root.loop-b < 0 ? #ffbf64 : #a3a3a3;
+            x: self.a * parent.width;
+            width: max(2px, (self.b - self.a) * parent.width);
+            background: root.range-active || root.selecting ? #ffbf6428 : transparent;
+            Rectangle { x: 0px; width: 2px; background: parent.accent; }
+            Rectangle { x: parent.width - 2px; width: 2px; background: parent.accent; }
+        }
+        if root.ready && root.position >= root.start && root.position <= root.start + root.span: Rectangle {
+            width: 1px; background: white; x: (parent.width - 1px) * (root.position - root.start) / root.span;
+        }
+        Label {text: root.wave-status; color: #aaa; horizontal-alignment: center;}
+        wave-drag := DragBar {
+            enabled: root.ready;
+            allow-selection: true;
+            selecting <=> root.selecting;
+            select(a, b) => { root.select-range(root.start + a * root.span, root.start + b * root.span); }
+            drag(p, done) => { root.scrub(root.start + p * root.span, done); }
+            scroll-event(e) => {
+                root.scroll(e.delta-y > 0px ? 1 : -1, e.modifiers.control);
+                return accept;
+            }
+        }
+    }
+    if waves && ready: Label {
+        x: (parent.width - 150px) / 2; y: 51px; width: 150px; height: 16px;
+        text: root.percent ? "表示範囲: " + round(root.span * 1000)/10 + "%" : root.range-label;
+        horizontal-alignment: center; font-size: 10px; color: #969696;
+        TouchArea {clicked => {root.percent = !root.percent;}}
+    }
+    seek := Rectangle {
+        y: root.waves ? 125px : 68px; height: 20px;
+        Label {x: 1px; width: root.side - 2px; text: root.elapsed; horizontal-alignment: center; font-family: "Consolas"; font-size: 10px; color: #aaa;}
+        Label {x: parent.width - root.side; width: root.side; text: root.duration; horizontal-alignment: center; font-family: "Consolas"; font-size: 10px; color: #aaa;}
+        Rectangle {
+            x: root.side; width: root.plot-width;
+            Rectangle {y: 8px; height: 4px; x: 5px; width: parent.width - 10px; background: root.ready ? #ddd : #525252;}
+            if root.loop-a >= 0: Rectangle {
+                x: 5px + root.loop-a * (parent.width - 10px); y: 8px; height: 4px;
+                width: max(2px, (root.loop-b - root.loop-a) * (parent.width - 10px));
+                background: root.range-active || root.loop-b < 0 ? #ffbf64 : #999;
+            }
+            Rectangle {x: (parent.width - 10px) * root.position; y: 1px; width: 10px; height: 18px; background: root.ready ? #eee : #888; border-width: 1px; border-color: #888;}
+            DragBar {inset: 5px; enabled: root.ready; drag(p, done) => {root.scrub(p,done);}}
+        }
+    }
+    if show-minimap: Rectangle {
+        x: root.side; y: 147px; width: root.plot-width; height: root.minimap-height; background: #3c3c3c;
+        private property <length> vis-w: max(16px, root.span * self.width);
+        private property <length> vis-x: clamp(root.start * self.width, 0px, self.width - self.vis-w);
+        Image {width: parent.width; height: parent.height; source: root.overview; image-fit: fill;}
+        if root.ready: Rectangle {
+            x: parent.vis-x; width: parent.vis-w;
+            background: #46643c45; border-width: 1px; border-color: #64c864; clip: true;
+            Rectangle {x: 0px; width: 8px; background: #64c864;}
+            Rectangle {width: 8px; x: parent.width - 8px; background: #64c864;}
+        }
+        if root.ready: Rectangle {x: (parent.width - 1px) * root.position; width: 1px; background: #fff;}
+        TouchArea {
+            enabled: root.ready;
+            private property <int> mode: 0;
+            private property <float> fraction: clamp(self.mouse-x / self.width, 0, 1);
+            private property <int> hover-mode:
+                self.mouse-x >= parent.vis-x && self.mouse-x < parent.vis-x + 8px ? 1 :
+                self.mouse-x >= parent.vis-x + parent.vis-w - 8px && self.mouse-x <= parent.vis-x + parent.vis-w ? 2 :
+                self.mouse-x >= parent.vis-x + 8px && self.mouse-x < parent.vis-x + parent.vis-w - 8px && root.span < 0.999999 ? 3 : 0;
+            mouse-cursor:
+                (self.pressed ? self.mode : self.hover-mode) == 1 || (self.pressed ? self.mode : self.hover-mode) == 2 ? ew-resize :
+                self.pressed && self.mode == 3 ? grabbing :
+                !self.pressed && self.hover-mode == 3 ? grab : default;
+            pointer-event(e) => {
+                if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                    self.mode = self.hover-mode;
+                    if (self.mode == 0) {
+                        root.scrub(self.fraction, false);
+                    } else {
+                        root.panning = true;
+                        root.minimap-drag(self.mode, self.fraction, 0);
+                    }
+                }
+                if ((e.button == PointerEventButton.left && e.kind == PointerEventKind.up) || e.kind == PointerEventKind.cancel) {
+                    if (self.mode == 0) {
+                        root.scrub(self.fraction, true);
+                    } else {
+                        root.minimap-drag(self.mode, self.fraction, 2);
+                        root.panning = false;
+                        self.mode = 0;
+                    }
+                }
+            }
+            moved => {
+                if (self.pressed) {
+                    if (self.mode == 0) {
+                        root.scrub(self.fraction, false);
+                    } else {
+                        root.minimap-drag(self.mode, self.fraction, 1);
+                    }
+                }
+            }
+        }
+    }
+    Label {
+        x: 9px; y: seek.y + (root.show-minimap ? (root.minimap-height + 26px) : 28px); width: root.width - 18px;
+        height: 18px; color: root.notice != "" || root.range-active || root.loop-b < 0 ? #ffbf82 : #aaa;
+        text: root.notice != "" ? root.notice : root.loop-info;
+        horizontal-alignment: root.notice != "" ? left : center;
+    }
+    Rectangle {
+        y: parent.height - 32px; height: 28px;
+        for item[i] in [{symbol:"⏮", cmd:"home", name:"先頭へ戻る"}, {symbol:root.playing ? "⏸" : "▶", cmd:"play", name:root.playing ? "一時停止" : "再生"}, {symbol:"⏹", cmd:"stop", name:"停止"}]: Button {
+            x: 9px + i * 32px; width: 32px;
+            caption: item.symbol; accessible-label: item.name;
+            transport: true; active: root.ready;
+            hit => {root.action(item.cmd);}
+        }
+        Button { x: parent.width / 2 - 55px; width: 45px; caption: root.speed-label; hit => {root.action("normal");}
+            TouchArea {scroll-event(e) => {root.action(e.delta-y > 0px ? "faster" : "slower"); return accept;} clicked => {root.action("normal");}}
+        }
+        Button { x: parent.width / 2 - 10px; width: 70px; caption: root.range-active ? "ループ: A–B" : root.looping ? "ループ: 1曲" : "ループ: オフ"; hit => {root.action("loop");} }
+        Rectangle {
+            x: parent.width - 137px; width: 127px;
+            Image {x: 0px; y: 6px; width: 16px; height: 16px; source: root.muted || root.volume == 0 ? @image-url("../assets/icons/speaker_dark_0.png") : root.volume <= 50 ? @image-url("../assets/icons/speaker_dark_1.png") : @image-url("../assets/icons/speaker_dark_2.png");}
+            TouchArea {x: 0px; width: 19px; clicked => {root.action("mute");}}
+            Rectangle {x: 24px; width: 60px; y: 12px; height: 4px; background: #ddd;}
+            Rectangle {x: 19px + 60px * root.volume / 100; width: 10px; y: 5px; height: 18px; background: #eee; border-color: #888; border-width: 1px;}
+            DragBar {inset: 5px; x: 19px; width: 70px; drag(p,done) => {root.gain(p);} scroll-event(e) => {root.action(e.delta-y > 0px ? "volume-up" : "volume-down"); return accept;}}
+            Label {x: 90px; width: 34px; horizontal-alignment: center; color: #aaa; text: root.volume + "%"; font-size: 10px;}
+        }
+    }
+    Rectangle {border-width: 1px; border-color: #4a4a4a;}
+    Label {x: root.width - 13px; y: root.height - 14px; width: 13px; height: 14px; text: "◢"; color: #888; font-family: "Segoe UI Symbol";
+        TouchArea {mouse-cursor: se-resize; pointer-event(e) => {if(e.kind == PointerEventKind.down) {root.action("resize");}}}
+    }
+    private property <[{name:string, cmd:string}]> items:
+        menu == 0 ? [{name:"開く…       Ctrl+O",cmd:"open"},{name:"終了",cmd:"exit"}] :
+        menu == 1 ? [{name:playing ? "一時停止" : "再生",cmd:"play"},{name:"停止",cmd:"stop"},{name:"先頭へ戻る",cmd:"home"},{name:"速度を上げる    D",cmd:"faster"},{name:"速度を下げる    A",cmd:"slower"},{name:"等速に戻す      S",cmd:"normal"},{name:"ループ設定…",cmd:"loop-menu"}] :
+        menu == 4 ? [{name:"始点 A を設定    I",cmd:"loop-a"},{name:"終点 B を設定    O",cmd:"loop-b"},{name:"ループ切替    L",cmd:"loop"},{name:"1曲ループ",cmd:"loop-track"},{name:"ループ解除    X",cmd:"loop-clear"}] :
+        menu == 2 ? [{name:waves ? "波形を隠す    W" : "波形を表示    W",cmd:"waves"},{name:"拡大",cmd:"zoom-in"},{name:"縮小",cmd:"zoom-out"},{name:"曲全体を表示",cmd:"full"}] :
+        [{name:"ミュート切替    M",cmd:"mute"},{name:"出力機器…",cmd:"device-menu"},{name:"設定…",cmd:"settings"},{name:"バージョン情報",cmd:"about"}];
+    if menu >= 0: Rectangle {
+        TouchArea {clicked => {root.menu = -1;}}
+        if menu != 5: Rectangle {
+            x: root.menu == 0 ? 32px : root.menu == 4 ? 91px : 48px + root.menu * 43px;
+            y: 27px; width: 150px;
+            height: min(root.items.length * 27px + 4px, root.height - 34px);
+            background: #303030; border-width: 1px; border-color: #505050;
+            clip: true;
+            Flickable {
+                content-height: root.items.length * 27px + 4px;
+                for item[i] in root.items: Button {
+                    x: 2px; width: parent.width - 4px; y: 2px + i * 27px; height: 27px;
+                    caption: item.name;
+                    hit => {
+                        if (item.cmd == "loop-menu") {root.menu = 4;}
+                        else if (item.cmd == "device-menu") {root.action("device-menu"); root.menu = 5;}
+                        else {root.menu = -1; root.action(item.cmd);}
+                    }
+                }
+            }
+        }
+        if menu == 5: Rectangle {
+            x: min(177px, root.width - 284px);
+            y: 27px; width: 280px;
+            height: min(root.device-labels.length * 27px + 4px, root.height - 34px);
+            background: #303030; border-width: 1px; border-color: #505050;
+            clip: true;
+            Flickable {
+                content-height: root.device-labels.length * 27px + 4px;
+                for label[i] in root.device-labels: Button {
+                    x: 2px; width: parent.width - 4px; y: 2px + i * 27px; height: 27px;
+                    caption: label;
+                    left-align: true;
+                    hit => {root.menu = -1; root.select-device(i);}
+                }
+            }
+        }
+    }
+}
