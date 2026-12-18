@@ -11,7 +11,7 @@ const FORMAT_VERSION: u16 = 1;
 const ALGO_VERSION: u16 = 1;
 const HEADER_LEN: usize = 48;
 pub const MAX_PEAKS: usize = 65_536;
-pub const DEFAULT_LIMIT_BYTES: u64 = 512 * 1024 * 1024;
+pub const DEFAULT_LIMIT_BYTES: u64 = 3 * 1024 * 1024;
 pub const DEFAULT_THRESHOLD_MS: u32 = 1_000;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,6 +50,35 @@ pub struct CachedOverview {
 pub struct ClearReport {
     pub removed_files: usize,
     pub removed_bytes: u64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CacheUsage {
+    pub files: usize,
+    pub bytes: u64,
+}
+
+pub fn usage(dir: &Path) -> io::Result<CacheUsage> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(CacheUsage::default()),
+        Err(e) => return Err(e),
+    };
+    let mut result = CacheUsage::default();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !is_wfp(&path) {
+            continue;
+        }
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if meta.is_file() {
+            result.files += 1;
+            result.bytes = result.bytes.saturating_add(meta.len());
+        }
+    }
+    Ok(result)
 }
 
 pub fn cache_dir() -> io::Result<PathBuf> {
@@ -401,6 +430,13 @@ mod tests {
         assert!(b.exists());
         assert!(c.exists());
         assert!(keep_other.exists());
+        assert_eq!(
+            usage(&dir).unwrap(),
+            CacheUsage {
+                files: 2,
+                bytes: 200
+            }
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

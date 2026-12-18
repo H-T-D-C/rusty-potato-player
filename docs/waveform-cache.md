@@ -87,7 +87,7 @@ A・B は区間幅を2倍ずつ広げるため、曲が長くても点数が少�
 
 ## 容量制限と手動クリア
 
-旧版の[容量管理](https://github.com/H-T-D-C/PotatoMusicPlayer/blob/3f21c5d/PotatoMusicPlayer/Services/WaveformCacheService.cs)と[設定画面](https://github.com/H-T-D-C/PotatoMusicPlayer/blob/3f21c5d/PotatoMusicPlayer/Views/SettingsWindow.xaml.cs)に合わせ、保存日時の古い順に整理し、手動削除では削除した件数と容量を表示する。上限の初期値は旧版と同じ 512 MB を候補とし、KB・MB・GB で変更できる案とする。
+旧版の[容量管理](https://github.com/H-T-D-C/PotatoMusicPlayer/blob/3f21c5d/PotatoMusicPlayer/Services/WaveformCacheService.cs)と[設定画面](https://github.com/H-T-D-C/PotatoMusicPlayer/blob/3f21c5d/PotatoMusicPlayer/Views/SettingsWindow.xaml.cs)に合わせ、保存日時の古い順に整理し、手動削除では削除した件数と容量を表示する。Rust 版は 1 曲あたりの概要が最大 64 KiB のため、上限の初期値は `3 MiB` とし、KB・MB・GB で変更できる。
 
 | タイミング | 処理 |
 | --- | --- |

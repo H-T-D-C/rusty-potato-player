@@ -19,6 +19,7 @@ pub struct View {
     pub start: f64,
     pub span: f64,
     pub width: usize,
+    pub mini_height: usize,
 }
 
 impl Default for View {
@@ -27,21 +28,26 @@ impl Default for View {
             start: 0.,
             span: 1.,
             width: 800,
+            mini_height: 16,
         }
     }
 }
 
 impl View {
-    fn min_span(seconds: f64) -> f64 {
-        if seconds.is_finite() && seconds > 0. {
-            (1. / seconds).min(1.)
+    fn min_span(seconds: f64, min_view_seconds: f64) -> f64 {
+        if seconds.is_finite()
+            && seconds > 0.
+            && min_view_seconds.is_finite()
+            && min_view_seconds > 0.
+        {
+            (min_view_seconds / seconds).clamp(0., 1.)
         } else {
             1.
         }
     }
 
-    pub fn zoom(&mut self, factor: f64, seconds: f64) {
-        let span = (self.span * factor).clamp(Self::min_span(seconds), 1.);
+    pub fn zoom(&mut self, factor: f64, seconds: f64, min_view_seconds: f64) {
+        let span = (self.span * factor).clamp(Self::min_span(seconds, min_view_seconds), 1.);
         self.start = (self.start + (self.span - span) * 0.5).clamp(0., 1. - span);
         self.span = span;
     }
@@ -58,8 +64,9 @@ impl View {
         anchor_span: f64,
         delta: f64,
         seconds: f64,
+        min_view_seconds: f64,
     ) {
-        let min_span = Self::min_span(seconds);
+        let min_span = Self::min_span(seconds, min_view_seconds);
         let end = (anchor_start + anchor_span).clamp(min_span, 1.);
         let start = (anchor_start + delta).clamp(0., (end - min_span).max(0.));
         self.start = start;
@@ -72,8 +79,9 @@ impl View {
         anchor_span: f64,
         delta: f64,
         seconds: f64,
+        min_view_seconds: f64,
     ) {
-        let min_span = Self::min_span(seconds);
+        let min_span = Self::min_span(seconds, min_view_seconds);
         let start = anchor_start.clamp(0., (1. - min_span).max(0.));
         let end = (anchor_start + anchor_span + delta).clamp((start + min_span).min(1.), 1.);
         self.start = start;
@@ -270,7 +278,7 @@ pub fn analyze(
     let mut saved_cache = from_cache;
     let mut interval = Duration::from_millis(24);
     let mut last = Instant::now();
-    let mut last_width = 0;
+    let mut last_mini = (0usize, 0usize);
     let mut kbps = None;
     loop {
         if !complete {
@@ -293,13 +301,14 @@ pub fn analyze(
             continue;
         }
         interval = Duration::from_millis(100);
-        let mini = if !complete || last_width != view.width {
+        let mini_dims = (view.width, view.mini_height.max(8));
+        let mini = if !complete || last_mini != mini_dims {
             Some(render(
                 &overview.bars(View {
                     width: view.width,
                     ..Default::default()
                 }),
-                16,
+                mini_dims.1,
                 Rgb8Pixel::new(60, 60, 60),
                 Rgb8Pixel::new(130, 136, 145),
                 false,
@@ -308,7 +317,7 @@ pub fn analyze(
             None
         };
         if complete {
-            last_width = view.width;
+            last_mini = mini_dims;
         }
         let bars = if complete
             && (view.span * (info.frames as f64 / overview.frames_per_peak as f64)
@@ -321,7 +330,7 @@ pub fn analyze(
                 None => {
                     let Some(new) = next else { return Ok(()) };
                     view = new;
-                    last_width = 0;
+                    last_mini = (0, 0);
                     continue;
                 }
             }
@@ -391,7 +400,7 @@ mod tests {
         assert_eq!(view.start, 0.);
         view.follow(0.2);
         assert_eq!(view.start, 0.2);
-        view.zoom(0.5, 100.);
+        view.zoom(0.5, 100., 1.);
         assert!((view.start - 0.25).abs() < 1e-8);
         view.follow(0.);
         assert_eq!(view.start, 0.);
@@ -405,25 +414,29 @@ mod tests {
         let mut view = View::default();
 
         // Left handle keeps the right edge fixed at 40s (0.4).
-        view.resize_left_from(0.2, 0.2, -0.5, 100.);
+        view.resize_left_from(0.2, 0.2, -0.5, 100., 1.);
         assert!((view.start - 0.0).abs() < 1e-8);
         assert!((view.span - 0.4).abs() < 1e-8);
 
-        view.resize_left_from(0.2, 0.2, 0.5, 100.);
+        view.resize_left_from(0.2, 0.2, 0.5, 100., 1.);
         assert!((view.start - 0.39).abs() < 1e-8);
         assert!((view.span - 0.01).abs() < 1e-8);
 
         // Right handle keeps the left edge fixed at 20s (0.2).
-        view.resize_right_from(0.2, 0.2, 0.9, 100.);
+        view.resize_right_from(0.2, 0.2, 0.9, 100., 1.);
         assert!((view.start - 0.2).abs() < 1e-8);
         assert!((view.span - 0.8).abs() < 1e-8);
 
-        view.resize_right_from(0.2, 0.2, -0.5, 100.);
+        view.resize_right_from(0.2, 0.2, -0.5, 100., 1.);
         assert!((view.start - 0.2).abs() < 1e-8);
         assert!((view.span - 0.01).abs() < 1e-8);
 
-        // Short tracks (< 1s) stay at full track span.
-        view.resize_left_from(0., 1., 0.5, 0.5);
+        // Custom min_view_seconds = 5s on a 100s track -> min span 0.05.
+        view.resize_right_from(0.2, 0.2, -0.5, 100., 5.);
+        assert!((view.span - 0.05).abs() < 1e-8);
+
+        // Short tracks (< min_view_seconds) stay at full track span.
+        view.resize_left_from(0., 1., 0.5, 0.5, 1.);
         assert!((view.start - 0.0).abs() < 1e-8);
         assert!((view.span - 1.0).abs() < 1e-8);
     }

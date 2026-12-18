@@ -58,9 +58,9 @@ export component Player inherits Window {
     title: "Rusty Potato Player";
     icon: @image-url("../assets/icons/potato.png");
     preferred-width: 900px;
-    preferred-height: root.waves ? 230px : 160px;
+    preferred-height: root.base-height;
     min-width: 500px;
-    min-height: root.waves ? 230px : 160px;
+    min-height: root.base-height;
     no-frame: true;
     background: #1e1e1e;
     default-font-family: "Yu Gothic UI";
@@ -93,8 +93,12 @@ export component Player inherits Window {
     in property <image> waveform;
     in property <image> overview;
     in property <bool> waves: true;
+    in property <bool> minimap-visible: true;
+    in property <length> minimap-height: 16px;
     in property <string> wave-status;
     in property <[string]> device-labels;
+    private property <bool> show-minimap: root.waves && root.minimap-visible;
+    private property <length> base-height: !root.waves ? 160px : root.minimap-visible ? (214px + root.minimap-height) : 212px;
     private property <length> side: long-track ? 68px : 44px;
     out property <length> plot-width: self.width - 2 * side;
     private property <int> menu: -1;
@@ -226,8 +230,8 @@ export component Player inherits Window {
             DragBar {inset: 5px; enabled: root.ready; drag(p, done) => {root.scrub(p,done);}}
         }
     }
-    if waves: Rectangle {
-        x: root.side; y: 147px; width: root.plot-width; height: 16px; background: #3c3c3c;
+    if show-minimap: Rectangle {
+        x: root.side; y: 147px; width: root.plot-width; height: root.minimap-height; background: #3c3c3c;
         private property <length> vis-w: max(16px, root.span * self.width);
         private property <length> vis-x: clamp(root.start * self.width, 0px, self.width - self.vis-w);
         Image {width: parent.width; height: parent.height; source: root.overview; image-fit: fill;}
@@ -282,7 +286,7 @@ export component Player inherits Window {
         }
     }
     Label {
-        x: 9px; y: seek.y + (root.waves ? 42px : 28px); width: root.width - 18px;
+        x: 9px; y: seek.y + (root.show-minimap ? (root.minimap-height + 26px) : 28px); width: root.width - 18px;
         height: 18px; color: root.notice != "" || root.range-active || root.loop-b < 0 ? #ffbf82 : #aaa;
         text: root.notice != "" ? root.notice : root.loop-info;
         horizontal-alignment: root.notice != "" ? left : center;

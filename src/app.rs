@@ -16,7 +16,9 @@ use slint::{
 };
 use std::{
     cell::RefCell,
+    fs,
     path::{Path, PathBuf},
+    process,
     rc::Rc,
     sync::{
         Arc,
@@ -28,21 +30,31 @@ use std::{
 };
 
 const MIN_WIDTH: f64 = 500.;
-const FULL_MIN_HEIGHT: f64 = 230.;
 const COMPACT_HEIGHT: f64 = 160.;
+
+fn base_window_height(waves: bool, minimap_visible: bool, minimap_height: i32) -> f64 {
+    if !waves {
+        COMPACT_HEIGHT
+    } else if minimap_visible {
+        214. + minimap_height as f64
+    } else {
+        212.
+    }
+}
 
 fn toggle_window_height(
     waves_after: bool,
     current_height: f64,
+    full_min_height: f64,
     expanded_height: &mut Option<f64>,
 ) -> f64 {
     if waves_after {
         expanded_height
-            .unwrap_or(FULL_MIN_HEIGHT)
+            .unwrap_or(full_min_height)
             .max(current_height)
-            .max(FULL_MIN_HEIGHT)
+            .max(full_min_height)
     } else {
-        *expanded_height = Some(current_height.max(FULL_MIN_HEIGHT));
+        *expanded_height = Some(current_height.max(full_min_height));
         COMPACT_HEIGHT
     }
 }
@@ -89,9 +101,7 @@ struct App {
     device_fallback: bool,
     device_entries: Vec<DeviceEntry>,
     device_watcher: Option<audio::DeviceWatcher>,
-    cache_enabled: bool,
-    cache_threshold_ms: u32,
-    cache_limit_bytes: u64,
+    prefs: Settings,
     cache_epoch: Arc<AtomicU64>,
     expanded_height: Option<f64>,
     settings_win: Option<SettingsWindow>,
@@ -128,10 +138,8 @@ impl App {
             speed: self.speed,
             loop_track: self.repeat == Repeat::Track,
             waves: ui.get_waves(),
-            cache_enabled: self.cache_enabled,
-            cache_threshold_ms: self.cache_threshold_ms,
-            cache_limit_bytes: self.cache_limit_bytes,
             logging: ui.get_logging(),
+            ..self.prefs.clone()
         }
     }
 
@@ -139,10 +147,21 @@ impl App {
         let dir = waveform::cache::cache_dir().ok()?;
         Some(CacheConfig {
             dir,
-            enabled: self.cache_enabled,
-            threshold: Duration::from_millis(self.cache_threshold_ms as u64),
-            limit_bytes: self.cache_limit_bytes,
+            enabled: self.prefs.cache_enabled,
+            threshold: Duration::from_millis(self.prefs.cache_threshold_ms as u64),
+            limit_bytes: self.prefs.cache_limit_bytes,
         })
+    }
+
+    fn cache_usage_label(&self) -> String {
+        let usage = waveform::cache::cache_dir()
+            .and_then(|dir| waveform::cache::usage(&dir))
+            .unwrap_or_default();
+        format!(
+            "現在: {} 件（{}）",
+            usage.files,
+            waveform::cache::format_bytes(usage.bytes)
+        )
     }
 
     fn clear_waveform_cache_message(&self) -> Result<String, &'static str> {
@@ -166,18 +185,16 @@ impl App {
             return;
         }
         ui.set_waves(waves);
+        let full_min_h =
+            base_window_height(true, self.prefs.minimap_visible, self.prefs.minimap_height);
         let expanded = &mut self.expanded_height;
         ui.window().with_winit_window(|window| {
-            let min_h = if waves {
-                FULL_MIN_HEIGHT
-            } else {
-                COMPACT_HEIGHT
-            };
+            let min_h = if waves { full_min_h } else { COMPACT_HEIGHT };
             window.set_min_inner_size(Some(LogicalSize::new(MIN_WIDTH, min_h)));
             if !window.is_maximized() {
                 let scale = window.scale_factor();
                 let size = window.inner_size().to_logical::<f64>(scale);
-                let next_h = toggle_window_height(waves, size.height, expanded);
+                let next_h = toggle_window_height(waves, size.height, full_min_h, expanded);
                 let _ = window.request_inner_size(LogicalSize::new(size.width, next_h));
             }
         });
@@ -186,6 +203,24 @@ impl App {
         } else {
             self.clear_wave(ui);
         }
+    }
+
+    fn sync_minimap_layout(&self, ui: &Player) {
+        let min_h = base_window_height(
+            ui.get_waves(),
+            self.prefs.minimap_visible,
+            self.prefs.minimap_height,
+        );
+        ui.window().with_winit_window(|window| {
+            window.set_min_inner_size(Some(LogicalSize::new(MIN_WIDTH, min_h)));
+            if !window.is_maximized() {
+                let scale = window.scale_factor();
+                let size = window.inner_size().to_logical::<f64>(scale);
+                if size.height < min_h {
+                    let _ = window.request_inner_size(LogicalSize::new(size.width, min_h));
+                }
+            }
+        });
     }
 
     fn refresh_settings_devices(&mut self, win: &SettingsWindow, selected_id: &str) {
@@ -222,43 +257,158 @@ impl App {
     }
 
     fn fill_settings_form(&mut self, win: &SettingsWindow, target: &Settings) {
+        // General
+        win.set_restore_volume(target.restore_volume);
+        win.set_restore_speed(target.restore_speed);
+        win.set_restore_loop_track(target.restore_loop_track);
+        win.set_default_volume_text(target.default_volume.to_string().into());
+        // Audio & Playback
         self.refresh_settings_devices(win, &target.output_device);
-        win.set_volume_text(target.volume.to_string().into());
-        win.set_muted(target.muted);
-        win.set_speed_text(format!("{:.2}", target.speed as f64 / 100.).into());
-        win.set_loop_track(target.loop_track);
+        win.set_skip_seconds_text(settings::format_seconds(target.skip_ms).into());
+        win.set_nudge_seconds_text(settings::format_seconds(target.nudge_ms).into());
+        win.set_volume_step_key_text(target.volume_step_key.to_string().into());
+        win.set_volume_step_wheel_text(target.volume_step_wheel.to_string().into());
+        win.set_speed_step_text(target.speed_step_percent.to_string().into());
+        // Waveform, Minimap & Cache
         win.set_waves(target.waves);
+        win.set_min_view_text(settings::format_seconds(target.min_view_ms).into());
+        win.set_zoom_factor_text(settings::format_zoom_factor(target.zoom_factor_x100).into());
+        win.set_scroll_seconds_text(settings::format_seconds(target.scroll_ms).into());
+        win.set_minimap_visible(target.minimap_visible);
+        win.set_minimap_height_text(target.minimap_height.to_string().into());
         win.set_cache_enabled(target.cache_enabled);
-        win.set_cache_threshold_text(
-            settings::format_threshold_seconds(target.cache_threshold_ms).into(),
-        );
+        win.set_cache_threshold_text(settings::format_seconds(target.cache_threshold_ms).into());
         let (limit_text, limit_unit) = settings::split_cache_limit(target.cache_limit_bytes);
         win.set_cache_limit_text(limit_text.into());
         win.set_cache_limit_unit(limit_unit);
+        win.set_cache_usage_text(self.cache_usage_label().into());
+        // Logging
         win.set_logging(target.logging);
     }
 
-    fn read_settings_form(&self, win: &SettingsWindow) -> Result<Settings, &'static str> {
+    fn reset_settings_section(&mut self, ui: &Player, win: &SettingsWindow, section: &str) {
+        let d = Settings::default();
+        match section {
+            "general" => {
+                win.set_restore_volume(d.restore_volume);
+                win.set_restore_speed(d.restore_speed);
+                win.set_restore_loop_track(d.restore_loop_track);
+                win.set_default_volume_text(d.default_volume.to_string().into());
+            }
+            "playback" => {
+                win.set_skip_seconds_text(settings::format_seconds(d.skip_ms).into());
+                win.set_nudge_seconds_text(settings::format_seconds(d.nudge_ms).into());
+                win.set_volume_step_key_text(d.volume_step_key.to_string().into());
+                win.set_volume_step_wheel_text(d.volume_step_wheel.to_string().into());
+                win.set_speed_step_text(d.speed_step_percent.to_string().into());
+            }
+            "waveform" => {
+                win.set_waves(d.waves);
+                win.set_min_view_text(settings::format_seconds(d.min_view_ms).into());
+                win.set_zoom_factor_text(settings::format_zoom_factor(d.zoom_factor_x100).into());
+                win.set_scroll_seconds_text(settings::format_seconds(d.scroll_ms).into());
+            }
+            "minimap" => {
+                win.set_minimap_visible(d.minimap_visible);
+                win.set_minimap_height_text(d.minimap_height.to_string().into());
+            }
+            "cache" => {
+                win.set_cache_enabled(d.cache_enabled);
+                win.set_cache_threshold_text(settings::format_seconds(d.cache_threshold_ms).into());
+                let (limit_text, limit_unit) = settings::split_cache_limit(d.cache_limit_bytes);
+                win.set_cache_limit_text(limit_text.into());
+                win.set_cache_limit_unit(limit_unit);
+            }
+            _ => return,
+        }
+        self.update_settings_dirty(ui, win);
+    }
+
+    fn read_settings_form(&self, ui: &Player, win: &SettingsWindow) -> Result<Settings, String> {
+        let base = self.current_settings(ui);
+        let default_volume = settings::parse_int_range(
+            win.get_default_volume_text().as_str(),
+            0,
+            100,
+            "既定の音量",
+        )?;
         let idx = usize::try_from(win.get_device_index()).unwrap_or(0);
         let output_device = self
             .settings_devices
             .get(idx)
             .map_or_else(|| audio::DEFAULT_DEVICE.to_owned(), |e| e.id.clone());
-        let volume = settings::parse_volume(win.get_volume_text().as_str())?;
-        let speed = settings::parse_speed(win.get_speed_text().as_str())?;
-        let cache_threshold_ms =
-            settings::parse_threshold_seconds(win.get_cache_threshold_text().as_str())?;
+        let skip_ms = settings::parse_seconds(
+            win.get_skip_seconds_text().as_str(),
+            0.1,
+            600.0,
+            "スキップ秒数",
+        )?;
+        let nudge_ms = settings::parse_seconds(
+            win.get_nudge_seconds_text().as_str(),
+            0.01,
+            60.0,
+            "微小移動",
+        )?;
+        let volume_step_key = settings::parse_int_range(
+            win.get_volume_step_key_text().as_str(),
+            1,
+            50,
+            "音量変更（キー）",
+        )?;
+        let volume_step_wheel = settings::parse_int_range(
+            win.get_volume_step_wheel_text().as_str(),
+            1,
+            50,
+            "音量変更（ホイール）",
+        )?;
+        let speed_step_percent =
+            settings::parse_int_range(win.get_speed_step_text().as_str(), 1, 50, "速度変更")?;
+        let min_view_ms =
+            settings::parse_seconds(win.get_min_view_text().as_str(), 0.05, 60.0, "最小表示幅")?;
+        let zoom_factor_x100 = settings::parse_zoom_factor(win.get_zoom_factor_text().as_str())?;
+        let scroll_ms = settings::parse_seconds(
+            win.get_scroll_seconds_text().as_str(),
+            0.01,
+            60.0,
+            "スクロール幅",
+        )?;
+        let minimap_height = settings::parse_int_range(
+            win.get_minimap_height_text().as_str(),
+            8,
+            64,
+            "ミニマップ高さ",
+        )?;
+        let cache_threshold_ms = settings::parse_seconds(
+            win.get_cache_threshold_text().as_str(),
+            0.0,
+            3600.0,
+            "生成時間の下限",
+        )?;
         let cache_limit_bytes = settings::parse_cache_limit(
             win.get_cache_limit_text().as_str(),
             win.get_cache_limit_unit(),
         )?;
         Ok(Settings {
+            restore_volume: win.get_restore_volume(),
+            restore_speed: win.get_restore_speed(),
+            restore_loop_track: win.get_restore_loop_track(),
+            default_volume,
             output_device,
-            volume,
-            muted: win.get_muted(),
-            speed,
-            loop_track: win.get_loop_track(),
+            volume: base.volume,
+            muted: base.muted,
+            speed: base.speed,
+            loop_track: base.loop_track,
+            skip_ms,
+            nudge_ms,
+            volume_step_key,
+            volume_step_wheel,
+            speed_step_percent,
             waves: win.get_waves(),
+            min_view_ms,
+            zoom_factor_x100,
+            scroll_ms,
+            minimap_visible: win.get_minimap_visible(),
+            minimap_height,
             cache_enabled: win.get_cache_enabled(),
             cache_threshold_ms,
             cache_limit_bytes,
@@ -267,7 +417,7 @@ impl App {
     }
 
     fn update_settings_dirty(&self, ui: &Player, win: &SettingsWindow) {
-        match self.read_settings_form(win) {
+        match self.read_settings_form(ui, win) {
             Ok(draft) => {
                 win.set_error_text("".into());
                 win.set_dirty(draft != self.current_settings(ui));
@@ -280,7 +430,7 @@ impl App {
     }
 
     fn apply_settings(&mut self, ui: &Player, win: &SettingsWindow) -> bool {
-        let next = match self.read_settings_form(win) {
+        let next = match self.read_settings_form(ui, win) {
             Ok(s) => s,
             Err(msg) => {
                 win.set_error_text(msg.into());
@@ -297,33 +447,36 @@ impl App {
                 self.device_fallback = false;
             }
         }
-        if next.volume != prev.volume || next.muted != prev.muted {
-            ui.set_volume(next.volume);
-            ui.set_muted(next.muted);
-            self.send(Command::Volume(volume(ui)));
-        }
-        if next.speed != prev.speed {
-            self.speed = next.speed;
-            ui.set_speed_label(format!("{:.2}x", self.speed as f64 / 100.).into());
-            self.transport(ui, None, self.state.playing);
-        }
-        if next.loop_track != prev.loop_track {
-            if next.loop_track {
-                self.set_repeat(ui, Repeat::Track);
-            } else if self.repeat == Repeat::Track {
-                self.set_repeat(ui, Repeat::Off);
-            }
+
+        let minimap_changed = next.minimap_visible != prev.minimap_visible
+            || next.minimap_height != prev.minimap_height;
+        self.prefs = next.clone();
+        if minimap_changed {
+            ui.set_minimap_visible(next.minimap_visible);
+            ui.set_minimap_height(next.minimap_height as f32);
         }
         if next.waves != prev.waves {
             self.set_waves(ui, next.waves);
+        } else if minimap_changed {
+            self.sync_minimap_layout(ui);
         }
-        self.cache_enabled = next.cache_enabled;
-        self.cache_threshold_ms = next.cache_threshold_ms;
-        self.cache_limit_bytes = next.cache_limit_bytes;
+        if minimap_changed && ui.get_waves() {
+            self.refresh(ui);
+        }
+        if next.min_view_ms != prev.min_view_ms
+            && let Some(info) = self.info
+        {
+            let seconds = info.frames as f64 / info.rate as f64;
+            let min_view = next.min_view_ms as f64 / 1000.;
+            self.view.zoom(1., seconds, min_view);
+            self.refresh(ui);
+        }
+
         if next.cache_limit_bytes < prev.cache_limit_bytes
             && let Ok(dir) = waveform::cache::cache_dir()
         {
             let _ = waveform::cache::enforce_limit(&dir, next.cache_limit_bytes, None);
+            win.set_cache_usage_text(self.cache_usage_label().into());
         }
         if next.logging != prev.logging {
             self.set_logging(ui, next.logging);
@@ -535,6 +688,9 @@ impl App {
         self.view.width = (ui.get_plot_width() * ui.window().scale_factor())
             .round()
             .clamp(1., 16384.) as usize;
+        self.view.mini_height = (self.prefs.minimap_height as f32 * ui.window().scale_factor())
+            .round()
+            .clamp(8., 256.) as usize;
         ui.set_start(self.view.start as f32);
         ui.set_span(self.view.span as f32);
         ui.set_range_label(
@@ -826,15 +982,24 @@ impl App {
                     return;
                 };
                 let seconds = info.frames as f64 / info.rate as f64;
+                let min_view = self.prefs.min_view_ms as f64 / 1000.;
                 let delta = p - anchor_pos;
                 let prev = self.view;
                 match anchor_mode {
-                    1 => self
-                        .view
-                        .resize_left_from(anchor_start, anchor_span, delta, seconds),
-                    2 => self
-                        .view
-                        .resize_right_from(anchor_start, anchor_span, delta, seconds),
+                    1 => self.view.resize_left_from(
+                        anchor_start,
+                        anchor_span,
+                        delta,
+                        seconds,
+                        min_view,
+                    ),
+                    2 => self.view.resize_right_from(
+                        anchor_start,
+                        anchor_span,
+                        delta,
+                        seconds,
+                        min_view,
+                    ),
                     3 => self.view.pan_from(anchor_start, anchor_span, delta),
                     _ => return,
                 }
@@ -857,9 +1022,9 @@ impl App {
             "back" | "forward" | "nudge-back" | "nudge-forward" => {
                 if let Some(info) = self.info {
                     let millis = if cmd.starts_with("nudge-") {
-                        100
+                        self.prefs.nudge_ms as u64
                     } else {
-                        5_000
+                        self.prefs.skip_ms as u64
                     };
                     let forward = cmd.ends_with("forward");
                     let target =
@@ -899,11 +1064,13 @@ impl App {
                 if cmd == "mute" {
                     ui.set_muted(!ui.get_muted());
                 } else {
+                    let wheel = self.prefs.volume_step_wheel;
+                    let key = self.prefs.volume_step_key;
                     let delta = match cmd {
-                        "volume-up" => 1,
-                        "volume-down" => -1,
-                        "louder" => 5,
-                        _ => -5,
+                        "volume-up" => wheel,
+                        "volume-down" => -wheel,
+                        "louder" => key,
+                        _ => -key,
                     };
                     ui.set_volume((ui.get_volume() + delta).clamp(0, 100));
                     ui.set_muted(false);
@@ -911,9 +1078,10 @@ impl App {
                 self.send(Command::Volume(volume(ui)));
             }
             "faster" | "slower" | "normal" => {
+                let step = self.prefs.speed_step_percent;
                 self.speed = match cmd {
-                    "faster" => self.speed + 5,
-                    "slower" => self.speed - 5,
+                    "faster" => self.speed + step,
+                    "slower" => self.speed - step,
                     _ => 100,
                 }
                 .clamp(25, 200);
@@ -924,19 +1092,23 @@ impl App {
             "zoom-in" | "zoom-out" | "full" | "left" | "right" => {
                 if let Some(info) = self.info {
                     let seconds = info.frames as f64 / info.rate as f64;
+                    let scroll = self.prefs.scroll_ms as f64 / 1000.;
+                    let zoom_ratio = (self.prefs.zoom_factor_x100 as f64 / 100.).max(1.1);
+                    let min_view = self.prefs.min_view_ms as f64 / 1000.;
                     match cmd {
                         "left" | "right" => {
-                            let delta = if cmd == "left" { -0.2 } else { 0.2 };
+                            let delta = if cmd == "left" { -scroll } else { scroll };
                             self.view.start =
                                 (self.view.start + delta / seconds).clamp(0., 1. - self.view.span);
                         }
                         _ => self.view.zoom(
                             match cmd {
-                                "zoom-in" => 0.5,
-                                "zoom-out" => 2.,
+                                "zoom-in" => 1. / zoom_ratio,
+                                "zoom-out" => zoom_ratio,
                                 _ => seconds.max(1.),
                             },
                             seconds,
+                            min_view,
                         ),
                     }
                     self.refresh(ui);
@@ -987,12 +1159,61 @@ fn open_settings(state: &Rc<RefCell<App>>, ui: &Player) {
             let st = state.clone();
             win.on_clear_cache(move || {
                 if let Some(win) = win_weak.upgrade() {
-                    match st.borrow().clear_waveform_cache_message() {
+                    let app = st.borrow();
+                    match app.clear_waveform_cache_message() {
                         Ok(msg) => {
                             win.set_error_text("".into());
                             win.set_cache_clear_status(msg.into());
+                            win.set_cache_usage_text(app.cache_usage_label().into());
                         }
                         Err(msg) => win.set_error_text(msg.into()),
+                    }
+                }
+            });
+
+            let ui_weak = ui.as_weak();
+            let win_weak = win.as_weak();
+            let st = state.clone();
+            win.on_reset_section(move |section| {
+                if let (Some(ui), Some(win)) = (ui_weak.upgrade(), win_weak.upgrade()) {
+                    st.borrow_mut().reset_settings_section(&ui, &win, &section);
+                }
+            });
+
+            let win_weak = win.as_weak();
+            win.on_open_data_dir(move || {
+                if let Some(win) = win_weak.upgrade() {
+                    match settings::data_dir() {
+                        Ok(dir) => {
+                            let _ = fs::create_dir_all(&dir);
+                            match process::Command::new("explorer.exe").arg(&dir).spawn() {
+                                Ok(_) => win.set_tools_status("".into()),
+                                Err(_) => {
+                                    win.set_tools_status("data フォルダを開けませんでした".into())
+                                }
+                            }
+                        }
+                        Err(_) => win.set_tools_status("保存先を確認できませんでした".into()),
+                    }
+                }
+            });
+
+            let win_weak = win.as_weak();
+            win.on_open_settings_file(move || {
+                if let Some(win) = win_weak.upgrade() {
+                    match settings::settings_path() {
+                        Ok(path) if path.exists() => {
+                            match process::Command::new("explorer.exe").arg(&path).spawn() {
+                                Ok(_) => win.set_tools_status("".into()),
+                                Err(_) => win
+                                    .set_tools_status("settings.toml を開けませんでした".into()),
+                            }
+                        }
+                        Ok(_) => win.set_tools_status(
+                            "settings.toml はまだ作成されていません（設定を適用すると作成されます）"
+                                .into(),
+                        ),
+                        Err(_) => win.set_tools_status("保存先を確認できませんでした".into()),
                     }
                 }
             });
@@ -1060,6 +1281,7 @@ fn open_settings(state: &Rc<RefCell<App>>, ui: &Player) {
     win.set_device_popup(false);
     win.set_error_text("".into());
     win.set_cache_clear_status("".into());
+    win.set_tools_status("".into());
     win.set_dirty(false);
     let _ = win.show();
 }
@@ -1068,16 +1290,20 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
     let ui = Player::new()?;
     let loaded = settings::load();
     let initial = loaded.settings;
+    let (init_volume, init_muted) = initial.startup_volume();
+    let init_speed = initial.startup_speed();
     let initial_logging = initial.logging;
-    let initial_repeat = if initial.loop_track {
+    let initial_repeat = if initial.startup_loop_track() {
         Repeat::Track
     } else {
         Repeat::Off
     };
-    ui.set_volume(initial.volume);
-    ui.set_muted(initial.muted);
-    ui.set_speed_label(format!("{:.2}x", initial.speed as f64 / 100.).into());
+    ui.set_volume(init_volume);
+    ui.set_muted(init_muted);
+    ui.set_speed_label(format!("{:.2}x", init_speed as f64 / 100.).into());
     ui.set_waves(initial.waves);
+    ui.set_minimap_visible(initial.minimap_visible);
+    ui.set_minimap_height(initial.minimap_height as f32);
 
     let (updates, rx) = mpsc::channel();
     let app = Rc::new(RefCell::new(App {
@@ -1093,14 +1319,12 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
         repeat: initial_repeat,
         view: View::default(),
         minimap_anchor: None,
-        speed: initial.speed,
+        speed: init_speed,
         preferred_device: initial.output_device.clone(),
         device_fallback: false,
         device_entries: Vec::new(),
         device_watcher: None,
-        cache_enabled: initial.cache_enabled,
-        cache_threshold_ms: initial.cache_threshold_ms,
-        cache_limit_bytes: initial.cache_limit_bytes,
+        prefs: initial.clone(),
         cache_epoch: Arc::new(AtomicU64::new(0)),
         expanded_height: None,
         settings_win: None,
@@ -1223,13 +1447,21 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
         slint::CloseRequestResponse::HideWindow
     });
     ui.show()?;
-    if !ui.get_waves() {
-        ui.window().with_winit_window(|window| {
-            window.set_min_inner_size(Some(LogicalSize::new(MIN_WIDTH, COMPACT_HEIGHT)));
-            let scale = window.scale_factor();
-            let size = window.inner_size().to_logical::<f64>(scale);
-            let _ = window.request_inner_size(LogicalSize::new(size.width, COMPACT_HEIGHT));
-        });
+    {
+        let app_ref = app.borrow();
+        let target_h = base_window_height(
+            ui.get_waves(),
+            app_ref.prefs.minimap_visible,
+            app_ref.prefs.minimap_height,
+        );
+        if (target_h - 230.).abs() > 0.5 {
+            ui.window().with_winit_window(|window| {
+                window.set_min_inner_size(Some(LogicalSize::new(MIN_WIDTH, target_h)));
+                let scale = window.scale_factor();
+                let size = window.inner_size().to_logical::<f64>(scale);
+                let _ = window.request_inner_size(LogicalSize::new(size.width, target_h));
+            });
+        }
     }
     let state = app.clone();
     let weak = ui.as_weak();
@@ -1298,20 +1530,25 @@ mod tests {
     #[test]
     fn compact_toggle_shrinks_and_restores_expanded_height() {
         let mut saved = None;
-        assert_eq!(toggle_window_height(false, 230., &mut saved), 160.);
+        assert_eq!(toggle_window_height(false, 230., 230., &mut saved), 160.);
         assert_eq!(saved, Some(230.));
-        assert_eq!(toggle_window_height(true, 160., &mut saved), 230.);
+        assert_eq!(toggle_window_height(true, 160., 230., &mut saved), 230.);
 
-        assert_eq!(toggle_window_height(false, 400., &mut saved), 160.);
+        assert_eq!(toggle_window_height(false, 400., 230., &mut saved), 160.);
         assert_eq!(saved, Some(400.));
-        assert_eq!(toggle_window_height(true, 160., &mut saved), 400.);
+        assert_eq!(toggle_window_height(true, 160., 230., &mut saved), 400.);
 
         // Started in compact mode without a prior expanded height.
         let mut cold = None;
-        assert_eq!(toggle_window_height(true, 160., &mut cold), 230.);
+        assert_eq!(toggle_window_height(true, 160., 230., &mut cold), 230.);
 
         // Keep user-enlarged height if expanded beyond saved height while hidden.
         let mut stretched = Some(230.);
-        assert_eq!(toggle_window_height(true, 260., &mut stretched), 260.);
+        assert_eq!(toggle_window_height(true, 260., 230., &mut stretched), 260.);
+
+        // Larger minimap height raises the minimum expanded height.
+        assert_eq!(base_window_height(true, true, 48), 262.);
+        assert_eq!(base_window_height(true, false, 16), 212.);
+        assert_eq!(base_window_height(false, true, 48), 160.);
     }
 }
