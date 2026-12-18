@@ -3,7 +3,14 @@ use slint::winit_030::{
     winit::raw_window_handle::{HasWindowHandle, RawWindowHandle},
 };
 use std::{
-    ffi::OsString, os::windows::ffi::OsStringExt, path::PathBuf, sync::OnceLock, thread,
+    ffi::OsString,
+    os::windows::ffi::OsStringExt,
+    path::PathBuf,
+    sync::{
+        OnceLock,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
     time::Instant,
 };
 use windows::Win32::{
@@ -19,7 +26,7 @@ use windows::Win32::{
             FileOpenDialog, IFileDialog, IFileDialogEvents, IFileDialogEvents_Impl,
             IFileOpenDialog, IShellItem, SIGDN_FILESYSPATH,
         },
-        WindowsAndMessaging::{MB_OK, MessageBoxW},
+        WindowsAndMessaging::{MB_OK, MB_SETFOREGROUND, MessageBoxW},
     },
 };
 use windows_core::{ComObject, HSTRING, PCWSTR, Ref, Result, implement, w};
@@ -40,19 +47,34 @@ fn owner(window: &slint::Window) -> Option<isize> {
     })?
 }
 
+static ABOUT_OPEN: AtomicBool = AtomicBool::new(false);
+
 pub fn about(window: &slint::Window) {
-    let text = HSTRING::from(concat!(
-        "Rusty Potato Player ",
-        env!("CARGO_PKG_VERSION"),
-        "\nRust + Slint"
-    ));
-    unsafe {
-        let _ = MessageBoxW(
-            owner(window).map(|h| HWND(h as _)),
-            &text,
-            w!("Rusty Potato Player"),
-            MB_OK,
-        );
+    if ABOUT_OPEN.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let owner_hwnd = owner(window);
+    if thread::Builder::new()
+        .name("about".into())
+        .spawn(move || {
+            let text = HSTRING::from(concat!(
+                "Rusty Potato Player ",
+                env!("CARGO_PKG_VERSION"),
+                "\nRust + Slint"
+            ));
+            unsafe {
+                let _ = MessageBoxW(
+                    owner_hwnd.map(|h| HWND(h as _)),
+                    &text,
+                    w!("Rusty Potato Player"),
+                    MB_OK | MB_SETFOREGROUND,
+                );
+            }
+            ABOUT_OPEN.store(false, Ordering::Release);
+        })
+        .is_err()
+    {
+        ABOUT_OPEN.store(false, Ordering::Release);
     }
 }
 
