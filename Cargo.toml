@@ -4,3 +4,13 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+audioadapter-buffers = "5"
+cpal = "0.16"
+rfd = { version = "0.15", default-features = false }
+rtrb = "0.4"
+rubato = { version = "5.1", default-features = false }
+slint = { version = "~1.19", default-features = false, features = ["std", "compat-1-2", "unstable-winit-030", "renderer-software"] }
+symphonia = { version = "0.5", default-features = false, features = ["wav", "pcm", "mp3", "flac", "ogg", "vorbis"] }
+
+[build-dependencies]
+slint-build = "~1.19"
