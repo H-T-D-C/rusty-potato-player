@@ -4,6 +4,8 @@ Rusty Potato Player is a lightweight, portable music player for Windows x64. Thi
 
 The prototype plays local WAV (PCM), MP3, FLAC, and Ogg Vorbis files in mono or stereo. It supports waveform zoom, seeking, single-track repeat, and playback from 0.25× to 2× with a corresponding change in pitch.
 
+The player shows the track title and artist when available. If the title is missing, it keeps the file name. The average audio bitrate appears after the full waveform scan. Opening a track with the waveform hidden skips that scan.
+
 ## Run on Windows
 
 With the Rust MSVC toolchain and Visual Studio C++ Build Tools installed, run `cargo run --release`. Drop a track onto the player, choose **ファイル → 開く** (Ctrl+O), or pass a file path at launch. If you drop multiple files, the player opens the first one with a supported extension.

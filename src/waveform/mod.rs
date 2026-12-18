@@ -44,6 +44,7 @@ pub struct Images {
     pub main: Pixels,
     pub mini: Option<Pixels>,
     pub complete: bool,
+    pub kbps: Option<u32>,
     pub percent: u64,
 }
 
@@ -188,18 +189,20 @@ pub fn analyze(path: &Path, rx: Receiver<View>, send: impl Fn(Images)) -> Result
     let Ok(mut view) = rx.recv() else {
         return Ok(());
     };
-    let mut source = Source::open(path)?;
+    let mut source = Source::open(path, None)?;
     let info = source.info;
     let mut overview = Overview::new(info.frames);
     let mut interval = Duration::from_millis(24);
     let mut last = Instant::now();
     let mut last_width = 0;
     let mut complete = false;
+    let mut kbps = None;
     loop {
         if !complete {
             if let Some(pcm) = source.next()? {
                 overview.push(pcm, info.channels);
             } else {
+                kbps = source.average_kbps();
                 complete = true;
             }
         }
@@ -261,6 +264,7 @@ pub fn analyze(path: &Path, rx: Receiver<View>, send: impl Fn(Images)) -> Result
             main,
             mini,
             complete,
+            kbps,
             percent: (overview.frames.saturating_mul(100) / info.frames).min(99),
         });
         last = Instant::now();

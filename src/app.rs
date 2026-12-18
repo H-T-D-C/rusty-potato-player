@@ -156,6 +156,9 @@ impl App {
         ui.set_position(0.);
         ui.set_elapsed("00:00".into());
         ui.set_duration("00:00".into());
+        ui.set_artist("".into());
+        ui.set_kbps(0);
+        ui.set_channels("".into());
         ui.set_info("読み込み中…".into());
         ui.set_notice("".into());
         let (tx, rx) = mpsc::channel();
@@ -256,22 +259,20 @@ impl App {
                 }
             }
             Update::Player(id, event, when) if id == self.track => match event {
-                Event::Opened(info) => {
+                Event::Opened(info, tags) => {
                     self.mark("source_ready", when);
                     self.info = Some(info);
+                    if !tags.title.is_empty() {
+                        ui.set_track(tags.title.into());
+                    }
+                    ui.set_artist(tags.artist.into());
                     let seconds = info.frames / info.rate as u64;
                     ui.set_long_track(seconds >= 3600);
                     ui.set_duration(time(seconds, ui.get_long_track()).into());
                     ui.set_ready(true);
                     ui.set_playing(true);
-                    ui.set_info(
-                        format!(
-                            "{}Hz | {}",
-                            info.rate,
-                            if info.channels == 1 { "Mono" } else { "Stereo" }
-                        )
-                        .into(),
-                    );
+                    ui.set_info(format!("{} Hz", info.rate).into());
+                    ui.set_channels(if info.channels == 1 { "Mono" } else { "Stereo" }.into());
                     self.start_wave(ui);
                 }
                 Event::OutputReady => self.mark("output_ready", when),
@@ -331,6 +332,9 @@ impl App {
                 if img.complete && !self.wave_complete {
                     self.wave_complete = true;
                     self.mark("wave_complete", when);
+                    if let Some(kbps) = img.kbps {
+                        ui.set_kbps(kbps as i32);
+                    }
                 }
                 if let Some(mini) = img.mini {
                     ui.set_overview(Image::from_rgb8(mini));

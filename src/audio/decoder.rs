@@ -5,6 +5,7 @@ use symphonia::core::{
     errors::Error,
     formats::{FormatOptions, FormatReader, SeekMode, SeekTo},
     io::MediaSourceStream,
+    meta::{Metadata, StandardTagKey, Tag, Value},
     probe::Hint,
 };
 
@@ -17,33 +18,85 @@ pub struct Info {
     pub channels: usize,
 }
 
+#[derive(Default)]
+pub struct Tags {
+    pub title: String,
+    pub artist: String,
+}
+
+impl Tags {
+    fn read(&mut self, mut metadata: Metadata<'_>) {
+        if let Some(revision) = metadata.skip_to_latest() {
+            self.merge(revision.tags());
+        }
+    }
+
+    fn merge(&mut self, tags: &[Tag]) {
+        for tag in tags {
+            let field = match tag.std_key {
+                Some(StandardTagKey::TrackTitle) => &mut self.title,
+                Some(StandardTagKey::Artist) => &mut self.artist,
+                _ => continue,
+            };
+            let Value::String(text) = &tag.value else {
+                continue;
+            };
+            if !field.is_empty() {
+                continue;
+            }
+            // Keep multiline tags on one line and bound the text sent to Slint.
+            let mut space = false;
+            for c in text.chars().take(512) {
+                if c.is_whitespace() || c.is_control() {
+                    space = !field.is_empty();
+                } else {
+                    if space {
+                        field.push(' ');
+                        space = false;
+                    }
+                    field.push(c);
+                }
+            }
+        }
+    }
+}
+
 pub struct Source {
     pub info: Info,
     reader: Box<dyn FormatReader>,
     decoder: Box<dyn Decoder>,
     track: u32,
     skip: u64,
+    encoded_bytes: u64,
+    decoded_frames: u64,
     buffer: Option<SampleBuffer<f32>>,
 }
 
 impl Source {
-    pub fn open(path: &Path) -> Result<Self> {
+    pub fn open(path: &Path, tags: Option<&mut Tags>) -> Result<Self> {
         let mut hint = Hint::new();
         if let Some(ext) = path.extension().and_then(|ext| ext.to_str()) {
             hint.with_extension(ext);
         }
         let stream = MediaSourceStream::new(Box::new(File::open(path)?), Default::default());
-        Self::probe(stream, &hint)
+        Self::probe(stream, &hint, tags)
     }
 
-    fn probe(stream: MediaSourceStream, hint: &Hint) -> Result<Self> {
+    fn probe(stream: MediaSourceStream, hint: &Hint, tags: Option<&mut Tags>) -> Result<Self> {
         let options = FormatOptions {
             enable_gapless: true,
             ..Default::default()
         };
-        let reader = symphonia::default::get_probe()
-            .format(hint, stream, &options, &Default::default())?
-            .format;
+        let mut probe =
+            symphonia::default::get_probe().format(hint, stream, &options, &Default::default())?;
+        let mut reader = probe.format;
+        if let Some(tags) = tags {
+            // ID3v2 can precede the container. FLAC, Ogg and WAV carry their own tags.
+            if let Some(metadata) = probe.metadata.get() {
+                tags.read(metadata);
+            }
+            tags.read(reader.metadata());
+        }
         let track = reader.default_track().ok_or("音声トラックがありません")?;
         let params = &track.codec_params;
         let rate = params
@@ -69,6 +122,8 @@ impl Source {
             reader,
             decoder,
             skip: 0,
+            encoded_bytes: 0,
+            decoded_frames: 0,
             buffer: None,
         })
     }
@@ -82,8 +137,20 @@ impl Source {
             },
         )?;
         self.decoder.reset();
+        self.encoded_bytes = 0;
+        self.decoded_frames = 0;
         self.skip = frame.saturating_sub(position.actual_ts);
         Ok(())
+    }
+
+    // Use only after an uninterrupted pass. Count audio packets, excluding artwork and tags.
+    pub fn average_kbps(&self) -> Option<u32> {
+        if self.decoded_frames == 0 || self.encoded_bytes == 0 {
+            return None;
+        }
+        let bits_per_sec =
+            self.encoded_bytes as f64 * 8. * self.info.rate as f64 / self.decoded_frames as f64;
+        Some((bits_per_sec / 1000.).round() as u32)
     }
 
     // Reuse one packet buffer. A seek may land several packets before our target.
@@ -97,7 +164,9 @@ impl Source {
             if packet.track_id() != self.track {
                 continue;
             }
+            self.encoded_bytes += packet.data.len() as u64;
             let pcm = self.decoder.decode(&packet)?;
+            self.decoded_frames += pcm.frames() as u64;
             if pcm.spec().channels.count() != self.info.channels
                 || pcm.spec().rate != self.info.rate
             {
@@ -127,7 +196,7 @@ mod tests {
     use crate::audio::resampler::Converter;
     use std::io::Cursor;
 
-    fn mono_wav() -> Source {
+    fn wav_bytes() -> Vec<u8> {
         let size = 2401u32 * 2;
         let mut bytes = b"RIFF".to_vec();
         bytes.extend((36 + size).to_le_bytes());
@@ -142,8 +211,47 @@ mod tests {
         for value in 0i16..2401 {
             bytes.extend(value.to_le_bytes());
         }
+        bytes
+    }
+
+    fn mono_wav() -> Source {
+        let stream = MediaSourceStream::new(Box::new(Cursor::new(wav_bytes())), Default::default());
+        Source::probe(stream, &Hint::new(), None).unwrap()
+    }
+
+    #[test]
+    fn reads_riff_info_without_counting_tags_in_audio_bitrate() {
+        let mut bytes = wav_bytes();
+        let info = b"LIST\x24\0\0\0INFOINAM\x08\0\0\0Song 1\0\0IART\x08\0\0\0Artist\0\0";
+        bytes.splice(36..36, info.iter().copied());
+        let len = (bytes.len() - 8) as u32;
+        bytes[4..8].copy_from_slice(&len.to_le_bytes());
         let stream = MediaSourceStream::new(Box::new(Cursor::new(bytes)), Default::default());
-        Source::probe(stream, &Hint::new()).unwrap()
+        let mut tags = Tags::default();
+        let mut source = Source::probe(stream, &Hint::new(), Some(&mut tags)).unwrap();
+        assert_eq!(tags.title, "Song 1");
+        assert_eq!(tags.artist, "Artist");
+        assert_eq!(source.average_kbps(), None);
+        while source.next().unwrap().is_some() {}
+        assert_eq!(source.average_kbps(), Some(768));
+    }
+
+    #[test]
+    fn ignores_empty_or_binary_tags_and_preserves_first_title() {
+        use StandardTagKey::{Artist, TrackTitle};
+        let mut tags = Tags::default();
+        tags.merge(&[
+            Tag::new(Some(TrackTitle), "TIT2", "  \0\r\n".into()),
+            Tag::new(Some(Artist), "TPE1", Value::Binary(Box::new([0, 1]))),
+        ]);
+        assert!(tags.title.is_empty() && tags.artist.is_empty());
+        tags.merge(&[Tag::new(Some(TrackTitle), "TIT2", "  春の\n\t歌 ".into())]);
+        tags.merge(&[
+            Tag::new(Some(TrackTitle), "INAM", "Other".into()),
+            Tag::new(Some(Artist), "IART", "歌手\0".into()),
+        ]);
+        assert_eq!(tags.title, "春の 歌");
+        assert_eq!(tags.artist, "歌手");
     }
 
     #[test]

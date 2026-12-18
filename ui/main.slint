@@ -51,6 +51,9 @@ export component Player inherits Window {
     background: #1e1e1e;
     default-font-family: "Yu Gothic UI";
     in property <string> track: "再生するファイルがありません";
+    in property <string> artist;
+    in property <int> kbps;
+    in property <string> channels;
     in property <string> info: "ここにドロップ、または Ctrl+O";
     in property <string> notice;
     in property <string> elapsed: "00:00";
@@ -121,7 +124,27 @@ export component Player inherits Window {
         Button {x: parent.width - 32px; width: 32px; caption: "×"; danger: true; hit => {root.action("exit");}}
     }
     Label {x: 9px; y: 31px; height: 18px; width: parent.width - 18px; text: root.track; font-size: 13px; font-weight: 600;}
-    Label {x: 9px; y: 49px; height: 16px; width: root.waves ? (parent.width - 156px) / 2 : parent.width - 18px; text: root.info; color: #969696;}
+    Rectangle {
+        x: 9px; y: 49px; height: 16px;
+        width: root.waves && root.ready ? (parent.width - 150px) / 2 - 14px : parent.width - 18px;
+        private property <length> available: self.width - details.preferred-width - 12px;
+        artist-label := Label {
+            x: 0px;
+            width: root.artist != "" && parent.available >= 24px ? min(self.preferred-width, parent.available) : 0px;
+            text: root.artist; color: #969696;
+            visible: self.width > 0px;
+        }
+        if artist-label.width > 0px: Label {
+            x: artist-label.width; width: 12px; text: "|"; horizontal-alignment: center; color: #969696;
+        }
+        details := Label {
+            x: artist-label.width > 0px ? artist-label.width + 12px : 0px;
+            width: parent.width - self.x;
+            text: (root.kbps > 0 ? root.kbps + " kbps | " : "") + root.info
+                + (root.channels != "" && (root.artist == "" || parent.width >= 230px) ? " | " + root.channels : "");
+            color: #969696;
+        }
+    }
     if waves: Rectangle {
         x: root.side; y: 67px; width: root.plot-width; height: 56px;
         background: #252525; clip: true;

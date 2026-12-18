@@ -2,7 +2,7 @@ pub mod decoder;
 mod output;
 mod resampler;
 
-use decoder::{Info, Result, Source};
+use decoder::{Info, Result, Source, Tags};
 use output::Output;
 use resampler::Converter;
 use std::{
@@ -22,7 +22,7 @@ pub enum Command {
 }
 
 pub enum Event {
-    Opened(Info),
+    Opened(Info, Tags),
     OutputReady,
     Progress {
         serial: u64,
@@ -217,8 +217,9 @@ pub fn play(
     send: impl Fn(Event),
 ) {
     let run = || -> Result<()> {
-        let source = Source::open(path)?;
-        send(Event::Opened(source.info));
+        let mut tags = Tags::default();
+        let source = Source::open(path, Some(&mut tags))?;
+        send(Event::Opened(source.info, tags));
         let mut player = Player::open(source, volume, speed)?;
         send(Event::OutputReady);
         player.run(commands, &send)
