@@ -83,7 +83,19 @@ impl Converter {
             input.cursor = input.range.start;
         }
         let Some(mut samples) = source.next()? else {
-            if self.repeat.is_some() {
+            if let Some(input) = &mut self.repeat {
+                // Some MP3/Ogg streams decode slightly fewer frames than the container header reports.
+                if input.cursor > input.range.start {
+                    input.range.end = input.cursor;
+                    if !input.cycle.is_empty() {
+                        self.pending.extend_from_slice(&input.cycle);
+                        self.input_frames += (input.cycle.len() / 2) as u64;
+                        return Ok(());
+                    }
+                    source.seek(input.range.start)?;
+                    input.cursor = input.range.start;
+                    return Ok(());
+                }
                 return Err("ループ終点まで読み込めませんでした".into());
             }
             self.ended = true;

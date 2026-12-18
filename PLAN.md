@@ -101,7 +101,7 @@ Windows x64 向けのローカル音楽プレーヤー。ファイルを開い�
 ### 最初の作業単位
 
 - [ ] 旧版の Release 配布物と試験音源を固定し、[比較表](docs/performance.md)に取れる値から記録する。完成時に同条件で両版を測る。
-- [ ] [旧版のズーム検査](https://github.com/H-T-D-C/PotatoMusicPlayer/blob/3f21c5d/PotatoMusicPlayer/scripts/Test-WaveformZoom.ps1)から共通の範囲制限を引き継ぎ、下記の左流のケースを Rust のテーブルテストにする。誤差は旧版と同じ0.0001秒とする。
+- [x] [旧版のズーム検査](https://github.com/H-T-D-C/PotatoMusicPlayer/blob/3f21c5d/PotatoMusicPlayer/scripts/Test-WaveformZoom.ps1)から共通の範囲制限を引き継ぎ、下記の左流のケースを Rust のテーブルテストにする。誤差は旧版と同じ0.0001秒とする。
 - [ ] [開発版の画面仕様](docs/ui.md)に沿って模擬データを表示し、Slint の空起動、再生線の移動、ページ切り替えを別々に測る。実音源のデコードを足す前に描画負荷を切り分ける。
 - [x] WAV で音声出力、波形、シーク、終了を接続する。MP3・FLAC・Ogg Vorbis でも同じ操作を実施する。[試作時の確認範囲](docs/performance.md)に結果を記録した。
 - [ ] 再計測して描画方式と再生制御の検証結果を記録する。同じ構成で `cargo fmt --check`、`cargo clippy --all-targets`、`cargo test`、`cargo build --release` を通す。

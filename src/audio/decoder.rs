@@ -344,4 +344,73 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn loop_wraps_at_actual_eof_when_header_overstates_frames() {
+        // Header claims 2401 frames, but actual PCM ends at 2350 frames.
+        let mut truncated = ramp(2401);
+        truncated.truncate(44 + 2350 * 2);
+
+        for start_at in [2200u64, 2300u64] {
+            let stream = MediaSourceStream::new(
+                Box::new(Cursor::new(truncated.clone())),
+                Default::default(),
+            );
+            let mut source = Source::probe(stream, &Hint::new(), None).unwrap();
+            assert_eq!(source.info.frames, 2401);
+            let range = LoopRange::new(2200, 2401, source.info.frames).unwrap();
+            let mut converter = Converter::new(48000, 48000, 1.).unwrap();
+            source.seek(start_at).unwrap();
+            converter.set_loop(range, start_at);
+
+            let mut expected = start_at;
+            for _ in 0..4 {
+                let block = converter.next(&mut source).unwrap();
+                assert!(!block.is_empty());
+                for &pair in block.as_chunks::<2>().0 {
+                    assert_eq!(pair, [expected as f32 / 32768.; 2]);
+                    expected = if expected + 1 == 2350 {
+                        2200
+                    } else {
+                        expected + 1
+                    };
+                }
+            }
+        }
+
+        // If A itself is past actual EOF, return an error instead of looping forever.
+        let stream = MediaSourceStream::new(Box::new(Cursor::new(truncated)), Default::default());
+        let mut source = Source::probe(stream, &Hint::new(), None).unwrap();
+        let range = LoopRange::new(2360, 2401, source.info.frames).unwrap();
+        let mut converter = Converter::new(48000, 48000, 1.).unwrap();
+        source.seek(2360).unwrap();
+        converter.set_loop(range, 2360);
+        assert!(converter.next(&mut source).is_err());
+    }
+
+    #[test]
+    fn corrupt_inputs_return_error_without_panicking_and_allow_next_track() {
+        let mut zero_len_wav = ramp(0);
+        zero_len_wav[40..44].copy_from_slice(&0u32.to_le_bytes());
+
+        let broken_cases: &[(&str, Vec<u8>)] = &[
+            ("empty", Vec::new()),
+            ("garbage", b"not an audio file at all!".to_vec()),
+            ("truncated_header", b"RIFF\x24\0\0\0WAVEfmt ".to_vec()),
+            ("zero_length_wav", zero_len_wav),
+        ];
+        for (name, bytes) in broken_cases {
+            let stream =
+                MediaSourceStream::new(Box::new(Cursor::new(bytes.clone())), Default::default());
+            assert!(
+                Source::probe(stream, &Hint::new(), None).is_err(),
+                "expected error for {name}"
+            );
+        }
+
+        // Opening a valid track immediately afterwards still works cleanly.
+        let mut valid = mono_wav();
+        let samples = valid.next().unwrap().unwrap();
+        assert!(!samples.is_empty());
+    }
 }

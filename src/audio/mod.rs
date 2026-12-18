@@ -139,8 +139,12 @@ impl Player {
                 self.serial = serial;
                 if seek.is_some() || self.speed != speed || self.range != range {
                     let at = seek.unwrap_or_else(|| self.position());
+                    let prev_range = self.range;
                     self.range = range;
-                    self.reset(at, speed)?;
+                    if let Err(err) = self.reset(at, speed) {
+                        self.range = prev_range;
+                        return Err(err);
+                    }
                 }
                 self.playing = playing;
                 self.output.set_playing(playing);
