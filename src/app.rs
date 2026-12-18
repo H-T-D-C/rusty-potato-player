@@ -3,7 +3,7 @@ use crate::{
     audio::{self, Command, DeviceEntry, Event, decoder::Info},
     dialog::{self, AUDIO_EXTENSIONS},
     logger::Logger,
-    playback::{LoopRange, Repeat, Transport, time},
+    playback::{LoopRange, Repeat, Transport, step_frame, time},
     settings::{self, Settings},
     waveform::{self, Images, View},
 };
@@ -11,7 +11,7 @@ use slint::{
     ComponentHandle, Image, ModelRc, SharedString, VecModel,
     winit_030::{
         EventResult, WinitWindowAccessor,
-        winit::{event::WindowEvent, window::ResizeDirection},
+        winit::{dpi::LogicalSize, event::WindowEvent, window::ResizeDirection},
     },
 };
 use std::{
@@ -22,6 +22,26 @@ use std::{
     thread::{self, JoinHandle},
     time::Instant,
 };
+
+const MIN_WIDTH: f64 = 500.;
+const FULL_MIN_HEIGHT: f64 = 230.;
+const COMPACT_HEIGHT: f64 = 160.;
+
+fn toggle_window_height(
+    waves_after: bool,
+    current_height: f64,
+    expanded_height: &mut Option<f64>,
+) -> f64 {
+    if waves_after {
+        expanded_height
+            .unwrap_or(FULL_MIN_HEIGHT)
+            .max(current_height)
+            .max(FULL_MIN_HEIGHT)
+    } else {
+        *expanded_height = Some(current_height.max(FULL_MIN_HEIGHT));
+        COMPACT_HEIGHT
+    }
+}
 
 // Windows sends a hover batch followed by a drop event for each file.
 fn dropped_track<'a>(event: &'a WindowEvent, accepted: &mut bool) -> Option<&'a Path> {
@@ -65,6 +85,7 @@ struct App {
     device_fallback: bool,
     device_entries: Vec<DeviceEntry>,
     device_watcher: Option<audio::DeviceWatcher>,
+    expanded_height: Option<f64>,
     saved_settings: Settings,
     settings_broken: bool,
     logger: Option<Logger>,
@@ -599,14 +620,16 @@ impl App {
             "play" => self.transport(ui, self.state.ended.then_some(0), !playing),
             "stop" => self.transport(ui, Some(0), false),
             "home" => self.transport(ui, Some(0), playing),
-            "back" | "forward" => {
+            "back" | "forward" | "nudge-back" | "nudge-forward" => {
                 if let Some(info) = self.info {
-                    let step = info.rate as u64 * 5;
-                    let target = if cmd == "back" {
-                        self.state.frame.saturating_sub(step)
+                    let millis = if cmd.starts_with("nudge-") {
+                        100
                     } else {
-                        (self.state.frame + step).min(info.frames - 1)
+                        5_000
                     };
+                    let forward = cmd.ends_with("forward");
+                    let target =
+                        step_frame(self.state.frame, info.frames, info.rate, millis, forward);
                     self.transport(ui, Some(target), playing);
                 }
             }
@@ -664,8 +687,24 @@ impl App {
                 self.transport(ui, None, playing);
             }
             "waves" => {
-                ui.set_waves(!ui.get_waves());
-                if ui.get_waves() {
+                let waves = !ui.get_waves();
+                ui.set_waves(waves);
+                let expanded = &mut self.expanded_height;
+                ui.window().with_winit_window(|window| {
+                    let min_h = if waves {
+                        FULL_MIN_HEIGHT
+                    } else {
+                        COMPACT_HEIGHT
+                    };
+                    window.set_min_inner_size(Some(LogicalSize::new(MIN_WIDTH, min_h)));
+                    if !window.is_maximized() {
+                        let scale = window.scale_factor();
+                        let size = window.inner_size().to_logical::<f64>(scale);
+                        let next_h = toggle_window_height(waves, size.height, expanded);
+                        let _ = window.request_inner_size(LogicalSize::new(size.width, next_h));
+                    }
+                });
+                if waves {
                     self.start_wave(ui);
                 } else {
                     self.clear_wave(ui);
@@ -731,6 +770,7 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
         device_fallback: false,
         device_entries: Vec::new(),
         device_watcher: None,
+        expanded_height: None,
         saved_settings: initial,
         settings_broken: loaded.syntax_error,
         logger: None,
@@ -853,6 +893,14 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
         }
     });
     ui.show()?;
+    if !ui.get_waves() {
+        ui.window().with_winit_window(|window| {
+            window.set_min_inner_size(Some(LogicalSize::new(MIN_WIDTH, COMPACT_HEIGHT)));
+            let scale = window.scale_factor();
+            let size = window.inner_size().to_logical::<f64>(scale);
+            let _ = window.request_inner_size(LogicalSize::new(size.width, COMPACT_HEIGHT));
+        });
+    }
     let state = app.clone();
     let weak = ui.as_weak();
     let mut accepted = false;
@@ -914,5 +962,25 @@ mod tests {
             Some("third.flac".into())
         );
         assert_eq!(drop_event(HoveredFileCancelled), None);
+    }
+
+    #[test]
+    fn compact_toggle_shrinks_and_restores_expanded_height() {
+        let mut saved = None;
+        assert_eq!(toggle_window_height(false, 230., &mut saved), 160.);
+        assert_eq!(saved, Some(230.));
+        assert_eq!(toggle_window_height(true, 160., &mut saved), 230.);
+
+        assert_eq!(toggle_window_height(false, 400., &mut saved), 160.);
+        assert_eq!(saved, Some(400.));
+        assert_eq!(toggle_window_height(true, 160., &mut saved), 400.);
+
+        // Started in compact mode without a prior expanded height.
+        let mut cold = None;
+        assert_eq!(toggle_window_height(true, 160., &mut cold), 230.);
+
+        // Keep user-enlarged height if expanded beyond saved height while hidden.
+        let mut stretched = Some(230.);
+        assert_eq!(toggle_window_height(true, 260., &mut stretched), 260.);
     }
 }

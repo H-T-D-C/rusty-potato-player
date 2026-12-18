@@ -17,7 +17,7 @@ cargo run --release -- "C:\Music\track.flac"
 | Control | Action |
 | --- | --- |
 | Space, Home, End | Play or pause, return to start, stop |
-| Left / Right | Seek by five seconds |
+| Left / Right, `,` / `.` | Seek by 5 seconds / nudge by 0.1 seconds |
 | A / D, S | Decrease or increase speed, reset to 1× |
 | Up / Down, M | Adjust volume, toggle mute |
 | Ctrl + wheel over the waveform | Zoom around the center of the visible range |
@@ -26,7 +26,7 @@ cargo run --release -- "C:\Music\track.flac"
 | I, O | Mark A at the current position, then mark B and return to A |
 | L | Toggle the marked loop, or single-track repeat if no range is set |
 | X | Clear loop markers and turn repeat off |
-| W | Toggle the waveform |
+| W | Toggle the waveform and compact window height |
 
 Loop controls are also available under **再生 → ループ設定**. While an A–B loop is active, seeks stay between A and the last frame before B. Home returns to A and End stops there. Opening a different file clears the range.
 

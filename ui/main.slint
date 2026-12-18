@@ -56,9 +56,9 @@ export component Player inherits Window {
     title: "Rusty Potato Player";
     icon: @image-url("../assets/icons/potato.png");
     preferred-width: 900px;
-    preferred-height: 230px;
+    preferred-height: root.waves ? 230px : 160px;
     min-width: 500px;
-    min-height: 230px;
+    min-height: root.waves ? 230px : 160px;
     no-frame: true;
     background: #1e1e1e;
     default-font-family: "Yu Gothic UI";
@@ -114,6 +114,8 @@ export component Player inherits Window {
             if (e.text == " ") {root.action("play"); return accept;}
             if (e.text == Key.LeftArrow) {root.action("back"); return accept;}
             if (e.text == Key.RightArrow) {root.action("forward"); return accept;}
+            if (e.text == ",") {root.action("nudge-back"); return accept;}
+            if (e.text == ".") {root.action("nudge-forward"); return accept;}
             if (e.text == Key.UpArrow) {root.action("louder"); return accept;}
             if (e.text == Key.DownArrow) {root.action("quieter"); return accept;}
             if (e.text == Key.Home) {root.action("home"); return accept;}
@@ -319,15 +321,20 @@ export component Player inherits Window {
         TouchArea {clicked => {root.menu = -1;}}
         if menu != 5: Rectangle {
             x: root.menu == 0 ? 32px : root.menu == 4 ? 91px : 48px + root.menu * 43px;
-            y: 27px; width: 150px; height: root.items.length * 27px + 4px;
+            y: 27px; width: 150px;
+            height: min(root.items.length * 27px + 4px, root.height - 34px);
             background: #303030; border-width: 1px; border-color: #505050;
-            for item[i] in root.items: Button {
-                x: 2px; width: parent.width - 4px; y: 2px + i * 27px; height: 27px;
-                caption: item.name;
-                hit => {
-                    if (item.cmd == "loop-menu") {root.menu = 4;}
-                    else if (item.cmd == "device-menu") {root.action("device-menu"); root.menu = 5;}
-                    else {root.menu = -1; root.action(item.cmd);}
+            clip: true;
+            Flickable {
+                content-height: root.items.length * 27px + 4px;
+                for item[i] in root.items: Button {
+                    x: 2px; width: parent.width - 4px; y: 2px + i * 27px; height: 27px;
+                    caption: item.name;
+                    hit => {
+                        if (item.cmd == "loop-menu") {root.menu = 4;}
+                        else if (item.cmd == "device-menu") {root.action("device-menu"); root.menu = 5;}
+                        else {root.menu = -1; root.action(item.cmd);}
+                    }
                 }
             }
         }

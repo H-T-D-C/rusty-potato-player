@@ -81,6 +81,19 @@ impl Transport {
     }
 }
 
+pub fn step_frame(current: u64, frames: u64, rate: u32, millis: u64, forward: bool) -> u64 {
+    if frames == 0 {
+        return 0;
+    }
+    let step = ((rate as u64).saturating_mul(millis) + 500) / 1000;
+    let step = step.max(1);
+    if forward {
+        current.saturating_add(step).min(frames - 1)
+    } else {
+        current.saturating_sub(step)
+    }
+}
+
 pub fn time(seconds: u64, long: bool) -> String {
     if long {
         format!(
@@ -147,5 +160,24 @@ mod tests {
         t.request(Some(500), false);
         assert!(t.update(1, 500, false));
         assert!(!t.playing);
+    }
+
+    #[test]
+    fn step_frame_handles_nudge_skip_and_track_bounds() {
+        let rate = 44_100;
+        let frames = 10 * rate as u64;
+        // 0.1s nudge = 4,410 frames at 44.1 kHz
+        assert_eq!(step_frame(10_000, frames, rate, 100, true), 14_410);
+        assert_eq!(step_frame(10_000, frames, rate, 100, false), 5_590);
+        // Clamp at track start and last frame
+        assert_eq!(step_frame(100, frames, rate, 100, false), 0);
+        assert_eq!(
+            step_frame(frames - 100, frames, rate, 100, true),
+            frames - 1
+        );
+        // 5s skip at 48 kHz
+        assert_eq!(step_frame(0, 480_000, 48_000, 5_000, true), 240_000);
+        // Odd sample rate rounds to nearest frame (11,025 * 0.1 = 1,102.5 -> 1,103)
+        assert_eq!(step_frame(0, 100_000, 11_025, 100, true), 1_103);
     }
 }
