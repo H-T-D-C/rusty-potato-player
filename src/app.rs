@@ -144,7 +144,6 @@ fn dropped_track<'a>(event: &'a WindowEvent, accepted: &mut bool) -> Option<&'a 
 }
 
 enum Update {
-    Picked(Instant, windows_core::Result<Option<dialog::Selection>>),
     Player(u64, Event, Instant),
     Wave(u64, Images, Instant),
     WaveError(u64),
@@ -905,28 +904,6 @@ impl App {
         ui.set_logging(self.logger.is_some());
     }
 
-    fn pick_file(&mut self, ui: &Player) {
-        if self.picking {
-            return;
-        }
-        let start = Instant::now();
-        let weak = ui.as_weak();
-        let tx = self.updates.clone();
-        let filter_name = self.i18n.tr("dialog.audio_files").to_owned();
-        let result = dialog::pick(
-            ui.window(),
-            filter_name,
-            self.logger.is_some(),
-            move |selection| {
-                notify(&weak, &tx, Update::Picked(start, selection));
-            },
-        );
-        self.picking = result.is_ok();
-        if result.is_err() {
-            ui.set_notice(self.i18n.tr("notice.file_picker_start_failed").into());
-        }
-    }
-
     fn selected(&mut self, ui: &Player, start: Instant, selection: dialog::Selection) {
         if let Some(log) = &self.logger {
             let id = self.track + 1;
@@ -1109,14 +1086,6 @@ impl App {
 
     fn update(&mut self, ui: &Player, msg: Update) {
         match msg {
-            Update::Picked(start, result) => {
-                self.picking = false;
-                match result {
-                    Ok(Some(selection)) => self.selected(ui, start, selection),
-                    Ok(None) => {}
-                    Err(_) => ui.set_notice(self.i18n.tr("notice.file_picker_failed").into()),
-                }
-            }
             Update::Player(id, event, when) if id == self.track => match event {
                 Event::Opened(info, tags) => {
                     self.mark("source_ready", when);
@@ -1705,14 +1674,47 @@ fn update_hotkey_labels(ui: &Player, keys: &Hotkeys) {
     ui.set_hotkey_labels(ModelRc::new(VecModel::from(labels)));
 }
 
+fn open_file_picker(state: &Rc<RefCell<App>>, ui: &Player) {
+    let (filter_name, logging) = {
+        let mut app = state.borrow_mut();
+        if app.picking {
+            return;
+        }
+        app.picking = true;
+        (
+            app.i18n.tr("dialog.audio_files").to_owned(),
+            app.logger.is_some(),
+        )
+    };
+    let weak = ui.as_weak();
+    let st = state.clone();
+    // Defer to the next event-loop turn so no RefCell borrow or menu callback is active
+    // while the modal Windows file picker runs its nested message loop on the UI thread.
+    Timer::single_shot(Duration::ZERO, move || {
+        let Some(ui) = weak.upgrade() else {
+            st.borrow_mut().picking = false;
+            return;
+        };
+        let start = Instant::now();
+        let result = dialog::pick(ui.window(), &filter_name, logging);
+        let mut app = st.borrow_mut();
+        app.picking = false;
+        match result {
+            Ok(Some(selection)) => app.selected(&ui, start, selection),
+            Ok(None) => {}
+            Err(_) => ui.set_notice(app.i18n.tr("notice.file_picker_failed").into()),
+        }
+    });
+}
+
 fn open_settings(state: &Rc<RefCell<App>>, ui: &Player) {
     let existing = state
         .borrow()
         .settings_win
         .as_ref()
         .map(ComponentHandle::clone_strong);
-    let win = match existing {
-        Some(win) => win,
+    let (win, created) = match existing {
+        Some(win) => (win, false),
         None => {
             let Ok(win) = SettingsWindow::new() else {
                 ui.set_notice(
@@ -1942,7 +1944,7 @@ fn open_settings(state: &Rc<RefCell<App>>, ui: &Player) {
                 .on_close_requested(|| slint::CloseRequestResponse::HideWindow);
 
             state.borrow_mut().settings_win = Some(win.clone_strong());
-            win
+            (win, true)
         }
     };
 
@@ -1966,6 +1968,9 @@ fn open_settings(state: &Rc<RefCell<App>>, ui: &Player) {
         WindowLevel::Normal
     };
     win.window().with_winit_window(|window| {
+        if created {
+            crate::taskbar::install_dpi_fix(window);
+        }
         window.set_window_level(level);
     });
 }
@@ -2285,7 +2290,7 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
         };
         match cmd.as_str() {
             "goto" | "range" => ui.invoke_open_nav(cmd == "range"),
-            "open" => state.borrow_mut().pick_file(&ui),
+            "open" => open_file_picker(&state, &ui),
             "device-menu" => state.borrow_mut().refresh_devices(&ui),
             "settings" => open_settings(&state, &ui),
             "exit" => {
@@ -2403,6 +2408,7 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
         let window = ui.window().winit_window().await;
         if let Ok(window) = &window {
             crate::taskbar::install(&ui, window);
+            crate::taskbar::install_dpi_fix(window);
             state
                 .borrow_mut()
                 .set_os_theme(&ui, window.theme() == Some(WinitTheme::Light));

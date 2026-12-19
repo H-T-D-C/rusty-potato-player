@@ -16,8 +16,8 @@ use std::{
 use windows::Win32::{
     Foundation::{ERROR_CANCELLED, HWND},
     System::Com::{
-        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
-        CoInitializeEx, CoTaskMemFree, CoUninitialize,
+        CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+        CoTaskMemFree, CoUninitialize,
     },
     UI::{
         Shell::{
@@ -78,37 +78,28 @@ pub fn about(window: &slint::Window) {
     }
 }
 
-pub fn pick(
-    window: &slint::Window,
-    filter_name: String,
-    logging: bool,
-    deliver: impl FnOnce(Result<Option<Selection>>) + Send + 'static,
-) -> std::io::Result<()> {
-    let hwnd = owner(window).ok_or_else(|| std::io::Error::other("Missing owner window"))?;
-    thread::Builder::new()
-        .name("picker".into())
-        .spawn(move || {
-            // All COM objects live on this thread. Publish before releasing the
-            // dialog and uninitializing COM, which can block on shell cleanup.
-            unsafe {
-                if let Err(err) =
-                    CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).ok()
-                {
-                    deliver(Err(err));
-                    return;
-                }
-                match CoCreateInstance::<_, IFileOpenDialog>(
-                    &FileOpenDialog,
-                    None,
-                    CLSCTX_INPROC_SERVER,
-                ) {
-                    Ok(dialog) => deliver(select(&dialog, HWND(hwnd as _), &filter_name, logging)),
-                    Err(err) => deliver(Err(err)),
-                }
-                CoUninitialize();
-            }
-        })?;
-    Ok(())
+struct ComApartment;
+
+impl Drop for ComApartment {
+    fn drop(&mut self) {
+        unsafe { CoUninitialize() };
+    }
+}
+
+/// Run the modal Windows file picker on the UI thread that owns `window`.
+/// Calling `IFileOpenDialog::Show(Some(owner))` from a different thread triggers
+/// cross-thread input attachment and 5–6 s teardown stalls on Windows 11.
+pub fn pick(window: &slint::Window, filter_name: &str, logging: bool) -> Result<Option<Selection>> {
+    let hwnd = owner(window).ok_or_else(|| windows_core::Error::from(ERROR_CANCELLED))?;
+    unsafe {
+        // Winit/Slint typically already initialized the UI thread as STA (S_FALSE).
+        // Every successful CoInitializeEx call must be paired with CoUninitialize.
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        let _apartment = ComApartment;
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+        select(&dialog, HWND(hwnd as _), filter_name, logging)
+    }
 }
 
 fn select(
