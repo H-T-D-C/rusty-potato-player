@@ -1,0 +1,37 @@
+Third-Party Licenses and Notices
+================================
+
+Rusty Potato Player is licensed under the MIT License (see LICENSE).
+The distributed binary incorporates the following third-party software and assets:
+
+1. Slint (v1.19.1)
+   Copyright (c) SixtyFPS GmbH
+   License: Slint Royalty-free Desktop, Mobile, and Web Applications License v2.0
+   Website: https://slint.dev/
+   License text: https://github.com/slint-ui/slint/blob/master/LICENSES/LicenseRef-Slint-Royalty-free-2.0.md
+
+2. Symphonia (v0.5.5)
+   (symphonia, symphonia-core, symphonia-metadata, symphonia-utils-xiph,
+    symphonia-bundle-flac, symphonia-bundle-mp3, symphonia-codec-pcm,
+    symphonia-codec-vorbis, symphonia-format-ogg, symphonia-format-riff)
+   License: Mozilla Public License 2.0 (MPL-2.0)
+   Source code: https://github.com/pdeljanov/Symphonia
+   License text: https://www.mozilla.org/en-US/MPL/2.0/
+
+3. Application and Speaker Icons
+   Copyright (c) 2026 PotatoMusicPlayer contributors
+   License: MIT License
+
+4. Other Direct and Transitive Rust Dependencies
+   - audioadapter-buffers (v5.2.0): MIT
+   - cpal (v0.16.0): Apache-2.0
+   - rtrb (v0.4.1): MIT OR Apache-2.0
+   - rubato (v5.1.1): MIT
+   - toml_edit (v0.25.22): MIT OR Apache-2.0
+   - windows / windows-core (v0.62.2): MIT OR Apache-2.0
+   - winit (v0.30.13): Apache-2.0
+
+   Transitive dependencies are licensed under permissive open-source licenses
+   (MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, BSL-1.0,
+   Unicode-3.0, 0BSD, CC0-1.0, Unlicense). The full resolved dependency list
+   is recorded in Cargo.lock in the source repository.
