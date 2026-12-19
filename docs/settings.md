@@ -63,6 +63,8 @@
 
 ```toml
 [general]
+language = "system"  # "system"（OS 表示言語に追従）/ "ja_jp" / "en_us" / 外部言語コード
+theme = "system"  # "light" / "dark" / "system"（既定は Windows の設定に追従）
 restore_volume = true
 restore_speed = true
 restore_loop_track = true
@@ -84,6 +86,7 @@ nudge_seconds = 0.1
 volume_step_key = 5
 volume_step_wheel = 1
 speed_step_percent = 5
+loop_wait_seconds = 0.0  # 1曲ループ再開時の待機時間（0〜60秒）
 
 [waveform]
 visible = true
@@ -115,6 +118,8 @@ RustyPotatoPlayer/
 └── data/
     ├── settings.toml
     ├── recent.toml             （履歴の保存時のみ作成）
+    ├── lang/                   （外部言語ファイルを追加・上書きする場合のみ配置）
+    │   └── <locale>.toml       （例: en_gb.toml、ko_kr.toml）
     ├── logs/                   （ログ出力時のみ作成）
     │   └── <開始日時>-<プロセスID>.log
     └── cache/
@@ -123,6 +128,7 @@ RustyPotatoPlayer/
 ```
 
 - 保存先は実行ファイルの場所を基準にする。別のフォルダーから起動しても同じ設定を使う。更新用 ZIP には利用者の設定を上書きする `data/` を入れない。
+- 言語は `ja_jp`（日本語）と `en_us`（英語・米国）を実行ファイルへ内蔵しており、初期値 `"system"` では Windows の表示言語に一致するカタログを選ぶ（一致しなければ `en_us`）。`data/lang/<locale>.toml` を配置すると「設定 → 一般 → 言語」に自動で追加され、内蔵と同じコード名（例: `en_us.toml`）を置けば文言の上書きもできる。`data/lang/` は自動作成しない。未翻訳のキーは `en_us` → `ja_jp` の順で補完する。
 - 最近再生した曲は `recent.toml` に新しい順で保存する。実行ファイルのフォルダー配下の曲は相対パスで記録する。記録は既定でオン。「一般」でオフにすると追加を停止する。保存件数は既定50件で、1〜500件の範囲で変更できる。設定画面で件数を減らして適用すると古い履歴から削除する。個別削除は「ファイル → 最近再生した曲」のサブメニュー、全消去は「設定 → 一般」で行う。ファイルの存在は履歴から選んだときに確認する。
 - 設定だけを移したいときは設定ファイル、履歴も含めるときは `data/` をコピーする。波形キャッシュは再生成できるため省略できる。
 - 書き込めない場所では保存できないことを通知し、その回はメモリ上で動かす。別の PC に設定を残さないよう、AppData への自動切り替えや起動時の関連付け登録は行わない案とする。
