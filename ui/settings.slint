@@ -1,23 +1,33 @@
+import { ComboBox } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { I18n } from "i18n.slint";
 
+export struct ColorRow {
+    label: string,
+    value: string,
+    swatch: color,
+    group: int,
+    row: int,
+    valid: bool,
+}
+
 component FormLabel inherits Text {
     color: Theme.text-primary;
-    font-size: 13px;
+    font-size: 13px * Theme.font-scale;
     vertical-alignment: center;
     overflow: elide;
 }
 
 component UnitLabel inherits Text {
     color: Theme.text-primary;
-    font-size: 12px;
+    font-size: 12px * Theme.font-scale;
     vertical-alignment: center;
     overflow: elide;
 }
 
 component HintText inherits Text {
     color: Theme.text-hint;
-    font-size: 12px;
+    font-size: 12px * Theme.font-scale;
     wrap: word-wrap;
 }
 
@@ -83,8 +93,7 @@ component ActionButton inherits Rectangle {
     height: 28px;
     border-radius: 3px;
     border-width: 1px;
-    background:
-        !active ? Theme.btn-disabled-bg :
+    background: !active ? Theme.btn-disabled-bg :
         danger ? (area.has-hover ? Theme.btn-danger-hover : transparent) :
         primary ? (area.pressed ? Theme.btn-primary-press : area.has-hover ? Theme.btn-primary-hover : Theme.btn-primary-bg) :
         (area.pressed ? Theme.btn-press-bg : area.has-hover ? Theme.btn-hover-bg : Theme.btn-bg);
@@ -98,9 +107,9 @@ component ActionButton inherits Rectangle {
         text: root.caption;
         horizontal-alignment: center;
         vertical-alignment: center;
-        font-size: root.danger ? 15px : 12px;
-        color:
-            !root.active ? Theme.btn-disabled-fg :
+        font-size: root.danger ? 15px : 12px * Theme.font-scale;
+        overflow: elide;
+        color: !root.active ? Theme.btn-disabled-fg :
             root.primary ? Theme.btn-primary-fg :
             root.danger && area.has-hover ? Theme.close-hover-fg :
             Theme.text-primary;
@@ -173,7 +182,7 @@ component CheckItem inherits Rectangle {
         x: 22px; y: 0px; width: parent.width - 22px; height: parent.height;
         text: root.caption;
         color: Theme.text-primary;
-        font-size: 13px;
+        font-size: 13px * Theme.font-scale;
         vertical-alignment: center;
         overflow: elide;
     }
@@ -187,7 +196,8 @@ component CheckItem inherits Rectangle {
 
 export component InputBox inherits Rectangle {
     forward-focus: input;
-    in property <length> text-size: 12px;
+    in property <length> text-size: 12px * Theme.font-scale;
+    in property <string> placeholder-text;
     in property <color> text-color: Theme.text-primary;
     callback accepted();
     in-out property <string> text;
@@ -197,6 +207,11 @@ export component InputBox inherits Rectangle {
     border-radius: 3px;
     border-width: 1px;
     border-color: input.has-focus ? Theme.accent-border : Theme.input-border;
+    if root.text == "" && !input.has-focus && root.placeholder-text != "": Text {
+        x: 8px; width: parent.width - 16px; height: parent.height;
+        text: root.placeholder-text; color: Theme.text-hint;
+        font-size: root.text-size; vertical-alignment: center; overflow: elide;
+    }
     input := TextInput {
         x: 8px; y: 0px; width: parent.width - 16px; height: parent.height;
         text <=> root.text;
@@ -210,7 +225,7 @@ export component InputBox inherits Rectangle {
 }
 
 component SettingsInputBox inherits InputBox {
-    text-size: 13px;
+    text-size: 13px * Theme.font-scale;
     text-color: Theme.text-primary;
 }
 
@@ -253,7 +268,7 @@ export component SettingsWindow inherits Window {
     min-height: 420px;
     no-frame: true;
     background: Theme.settings-bg;
-    default-font-family: "Yu Gothic UI";
+    default-font-family: Theme.font-family;
 
     in-out property <int> category: 0;
     in-out property <bool> device-popup: false;
@@ -263,6 +278,24 @@ export component SettingsWindow inherits Window {
     in property <[string]> language-labels;
     in-out property <int> language-index: 0;
     in-out property <int> theme-mode: 2;
+    in-out property <string> font-choice;
+    in-out property <int> font-index;
+    in-out property <string> font-search;
+    in property <[string]> font-options;
+    in-out property <int> font-scale: 100;
+    in-out property <[ColorRow]> color-rows;
+    in-out property <int> custom-base: -1;
+    in-out property <bool> color-base-light;
+    in property <[int]> color-group-counts;
+    in property <[color]> preview-palette;
+    in property <bool> low-contrast;
+    in-out property <int> color-group: 0;
+    callback filter-fonts(string);
+    callback edit-color(int, string);
+    callback pick-color(int);
+    callback reset-color(int);
+    callback color-base(bool);
+    callback select-custom();
     in-out property <bool> normalize;
     in-out property <bool> restore-volume: true;
     in-out property <bool> restore-speed: true;
@@ -353,7 +386,7 @@ export component SettingsWindow inherits Window {
             x: 32px; y: 0px; height: parent.height;
             text: I18n.settings-title;
             color: Theme.text-primary;
-            font-size: 13px;
+            font-size: 13px * Theme.font-scale;
             vertical-alignment: center;
         }
         TouchArea {
@@ -387,6 +420,7 @@ export component SettingsWindow inherits Window {
         background: Theme.sidebar-bg;
         for name[i] in [
             I18n.settings-cat-general,
+            I18n.settings-cat-colors,
             I18n.settings-cat-audio,
             I18n.settings-cat-waveform,
             I18n.settings-cat-advanced,
@@ -401,7 +435,7 @@ export component SettingsWindow inherits Window {
                 x: 10px; width: parent.width - 16px; height: parent.height;
                 text: name;
                 color: Theme.text-primary;
-                font-size: 13px;
+                font-size: 13px * Theme.font-scale;
                 vertical-alignment: center;
                 overflow: elide;
             }
@@ -422,7 +456,7 @@ export component SettingsWindow inherits Window {
         background: transparent;
         clip: true;
 
-        if root.category == 4: Rectangle {
+        if root.category == 5: Rectangle {
             x: 20px; y: 10px; width: parent.width - 40px; height: parent.height - 16px;
             HintText {
                 x: 0px; y: 1px; width: parent.width - 96px;
@@ -515,12 +549,12 @@ export component SettingsWindow inherits Window {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
             gen-flick := Flickable {
                 x: 0px; y: 0px; width: parent.width; height: parent.height;
-                content-height: 416px;
+                content-height: 575px;
                 Rectangle {
-                    x: 20px; y: 14px; width: parent.width - 40px; height: 396px;
+                    x: 20px; y: 14px; width: parent.width - 40px; height: 555px;
                     gen-title := Text {
                         x: 0px; y: 0px; text: I18n.settings-general-title;
-                        color: Theme.text-primary; font-size: 15px; font-weight: 600;
+                        color: Theme.text-primary; font-size: 15px * Theme.font-scale; font-weight: 600;
                     }
                     HintText {
                         x: gen-title.preferred-width + 14px; y: 3px; width: parent.width - self.x - 68px;
@@ -540,7 +574,7 @@ export component SettingsWindow inherits Window {
                             x: 8px; width: parent.width - 26px; height: parent.height;
                             text: root.language-index >= 0 && root.language-index < root.language-labels.length
                                 ? root.language-labels[root.language-index] : I18n.settings-language-system;
-                            color: Theme.text-primary; font-size: 13px; vertical-alignment: center; overflow: elide;
+                            color: Theme.text-primary; font-size: 13px * Theme.font-scale; vertical-alignment: center; overflow: elide;
                         }
                         Path {
                             x: parent.width - 17px; y: (parent.height - self.height) / 2;
@@ -560,79 +594,116 @@ export component SettingsWindow inherits Window {
                         }
                     }
 
-                    FormLabel { x: 0px; y: 76px; width: 132px; height: 28px; text: I18n.settings-theme; }
-                    for mode-name[m] in [I18n.menu-theme-light, I18n.menu-theme-dark, I18n.menu-theme-system]: Rectangle {
-                        x: 136px + m * 84px; y: 76px; width: 78px; height: 28px;
+                    FormLabel { x: 0px; y: 76px; width: 132px; height: 24px; text: I18n.settings-font; }
+                    SettingsInputBox {
+                        x: 136px; y: 76px; width: parent.width - 136px;
+                        text <=> root.font-search;
+                        placeholder-text: I18n.settings-font-search;
+                        changed => { root.filter-fonts(root.font-search); }
+                    }
+                    ComboBox {
+                        x: 136px; y: 106px; width: parent.width - 136px; height: 28px;
+                        model: root.font-options;
+                        current-index <=> root.font-index;
+                        selected(value) => {
+                            root.font-choice = value == I18n.settings-font-default ? "" : value;
+                            root.edited();
+                        }
+                    }
+                    Text {
+                        x: 136px; y: 137px; width: parent.width - 136px; height: 24px;
+                        text: I18n.settings-font-sample;
+                        font-family: root.font-choice == "" ? "Yu Gothic UI" : root.font-choice;
+                        font-size: 14px * root.font-scale / 100;
+                        color: Theme.text-primary;
+                        overflow: elide;
+                    }
+                    FormLabel { x: 0px; y: 167px; width: 132px; height: 24px; text: I18n.settings-font-size; }
+                    for scale[i] in [90, 100, 110]: ActionButton {
+                        x: 136px + i * 64px; y: 166px; width: 60px; height: 26px;
+                        primary: root.font-scale == scale;
+                        caption: scale + "%";
+                        hit => { root.font-scale = scale; root.edited(); }
+                    }
+                    ActionButton {
+                        x: 136px; y: 232px; width: 152px; height: 24px;
+                        caption: I18n.settings-color-edit;
+                        hit => { root.category = 1; }
+                    }
+
+                    FormLabel { x: 0px; y: 200px; width: 132px; height: 28px; text: I18n.settings-theme; }
+                    for mode-name[m] in [I18n.menu-theme-light, I18n.menu-theme-dark, I18n.menu-theme-system, I18n.menu-theme-custom]: Rectangle {
+                        x: 136px + m * (parent.width - 136px) / 4; y: 200px; width: max(1px, (parent.width - 136px) / 4 - 4px); height: 28px;
                         border-radius: 3px; border-width: 1px;
                         background: root.theme-mode == m ? Theme.btn-primary-bg : marea.has-hover ? Theme.segment-hover-bg : Theme.segment-bg;
                         border-color: root.theme-mode == m ? Theme.btn-primary-border : Theme.input-border;
                         Text {
                             text: mode-name;
                             color: root.theme-mode == m ? Theme.btn-primary-fg : Theme.text-primary;
-                            font-size: 12px;
+                            font-size: 12px * Theme.font-scale;
                             horizontal-alignment: center; vertical-alignment: center;
                         }
                         marea := TouchArea {
                             clicked => {
                                 if (root.theme-mode != m) {
-                                    root.theme-mode = m;
+                                    if (m == 3) { root.select-custom(); } else { root.theme-mode = m; }
                                     root.edited();
                                 }
                             }
                         }
                     }
 
-                    FormLabel { x: 0px; y: 118px; width: 132px; height: 24px; text: I18n.settings-startup-restore; }
+                    FormLabel { x: 0px; y: 277px; width: 132px; height: 24px; text: I18n.settings-startup-restore; }
                     CheckItem {
-                        x: 136px; y: 118px; width: parent.width - 136px;
+                        x: 136px; y: 277px; width: parent.width - 136px;
                         checked <=> root.restore-volume;
                         caption: I18n.settings-restore-volume;
                         toggled => { root.edited(); }
                     }
                     CheckItem {
-                        x: 136px; y: 148px; width: parent.width - 136px;
+                        x: 136px; y: 307px; width: parent.width - 136px;
                         checked <=> root.restore-speed;
                         caption: I18n.settings-restore-speed;
                         toggled => { root.edited(); }
                     }
                     CheckItem {
-                        x: 136px; y: 178px; width: parent.width - 136px;
+                        x: 136px; y: 337px; width: parent.width - 136px;
                         checked <=> root.restore-loop-track;
                         caption: I18n.settings-restore-loop-track;
                         toggled => { root.edited(); }
                     }
 
-                    FormLabel { x: 0px; y: 220px; width: 132px; height: 28px; text: I18n.settings-default-volume; }
+                    FormLabel { x: 0px; y: 379px; width: 132px; height: 28px; text: I18n.settings-default-volume; }
                     SettingsInputBox {
-                        x: 136px; y: 220px; width: 76px;
+                        x: 136px; y: 379px; width: 76px;
                         text <=> root.default-volume-text;
                         changed => { root.edited(); }
                     }
-                    UnitLabel { x: 218px; y: 220px; width: parent.width - 218px; height: 28px; text: I18n.settings-default-volume-unit; }
+                    UnitLabel { x: 218px; y: 379px; width: parent.width - 218px; height: 28px; text: I18n.settings-default-volume-unit; }
                     HintText {
-                        x: 136px; y: 254px; width: parent.width - 136px;
+                        x: 136px; y: 413px; width: parent.width - 136px;
                         text: I18n.settings-default-volume-hint;
                     }
-                    FormLabel { x: 0px; y: 306px; width: 132px; height: 24px; text: I18n.settings-recent; }
+                    FormLabel { x: 0px; y: 465px; width: 132px; height: 24px; text: I18n.settings-recent; }
                     CheckItem {
-                        x: 136px; y: 306px; width: parent.width - 136px;
+                        x: 136px; y: 465px; width: parent.width - 136px;
                         checked <=> root.remember-recent;
                         caption: I18n.settings-remember-recent;
                         toggled => { root.edited(); }
                     }
-                    FormLabel { x: 0px; y: 336px; width: 132px; height: 28px; text: I18n.settings-recent-limit; }
+                    FormLabel { x: 0px; y: 495px; width: 132px; height: 28px; text: I18n.settings-recent-limit; }
                     SettingsInputBox {
-                        x: 136px; y: 336px; width: 62px;
+                        x: 136px; y: 495px; width: 62px;
                         text <=> root.recent-limit-text;
                         changed => { root.edited(); }
                     }
-                    UnitLabel { x: 205px; y: 336px; width: 52px; height: 28px; text: I18n.settings-recent-limit-unit; }
+                    UnitLabel { x: 205px; y: 495px; width: 52px; height: 28px; text: I18n.settings-recent-limit-unit; }
                     ActionButton {
-                        x: 262px; y: 336px; width: 124px; caption: I18n.settings-clear-recent;
+                        x: 262px; y: 495px; width: 124px; caption: I18n.settings-clear-recent;
                         hit => { root.clear-recent(); }
                     }
                     HintText {
-                        x: 136px; y: 372px; width: parent.width - 136px;
+                        x: 136px; y: 531px; width: parent.width - 136px;
                         text: root.recent-status;
                     }
                 }
@@ -649,6 +720,109 @@ export component SettingsWindow inherits Window {
 
         // Category 1: Audio & Playback
         if root.category == 1: Rectangle {
+            clip: true;
+            color-flick := Flickable {
+                width: parent.width - 12px; height: parent.height;
+                content-height: 222px + root.color-group-counts[root.color-group] * 34px;
+                Rectangle {
+                    x: 16px; y: 8px; width: parent.width - 32px; height: 64px;
+                    background: root.preview-palette[0];
+                    Text {
+                        x: 8px; y: 4px; width: parent.width - 16px; height: 18px;
+                        text: I18n.settings-font-sample + "   01:23     ▶";
+                        color: root.preview-palette[1]; overflow: elide;
+                    }
+                    Rectangle {
+                        x: 8px; y: 24px; width: parent.width - 16px; height: 32px;
+                        background: root.preview-palette[2];
+                        for bar[i] in 38: Rectangle {
+                            x: parent.width * i / 38; y: (parent.height - self.height) / 2;
+                            width: 2px; height: min(30px, 6px + mod(i * 17, 23) * 1px);
+                            background: root.preview-palette[3];
+                        }
+                        Rectangle { x: parent.width / 3; width: parent.width / 4; background: root.preview-palette[5]; }
+                        Rectangle { x: parent.width / 3; width: 1px; background: root.preview-palette[4]; }
+                    }
+                }
+                if root.low-contrast: Text {
+                    x: 16px; y: 74px; width: parent.width - 32px; height: 18px;
+                    text: I18n.settings-color-contrast;
+                    color: #b86917; overflow: elide;
+                }
+                for label[i] in [I18n.settings-from-light, I18n.settings-from-dark, I18n.settings-use-colors, I18n.settings-reset]: ActionButton {
+                    x: 16px + i * (parent.width - 32px) / 4; y: 98px;
+                    width: (parent.width - 32px) / 4 - 4px;
+                    caption: label;
+                    hit => {
+                        if (i == 0 || i == 1) { root.color-base(i == 0); }
+                        else if (i == 2) { root.select-custom(); root.edited(); }
+                        else { root.reset-section("colors"); }
+                    }
+                }
+                Rectangle {
+                    x: 16px; y: 136px; width: parent.width - 32px; height: 1px;
+                    background: Theme.section-divider;
+                }
+                for label[i] in I18n.color-groups: Rectangle {
+                    property <bool> selected: root.color-group == i;
+                    width: (parent.width - 32px) / (i < 4 ? 4 : 3);
+                    x: 16px + (i < 4 ? i : i - 4) * self.width;
+                    y: i < 4 ? 145px : 173px;
+                    height: 28px;
+                    accessible-role: button;
+                    accessible-label: label;
+                    background: self.selected ? Theme.sidebar-active-bg : tab.has-hover ? Theme.sidebar-hover-bg : transparent;
+                    Text {
+                        text: label;
+                        color: Theme.text-primary;
+                        font-size: 12px * Theme.font-scale;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    if self.selected: Rectangle {
+                        y: parent.height - 2px; height: 2px;
+                        background: Theme.text-primary;
+                    }
+                    tab := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.color-group = i; color-flick.content-y = 0px; }
+                    }
+                }
+                for entry[i] in root.color-rows: Rectangle {
+                    visible: entry.group == root.color-group;
+                    x: 16px; y: 210px + entry.row * 34px;
+                    width: parent.width - 34px; height: 30px;
+                    FormLabel { x: 0px; width: parent.width - 216px; height: parent.height; text: entry.label; }
+                    swatch := Rectangle {
+                        x: parent.width - 206px; y: 3px; width: 30px; height: 24px;
+                        background: entry.swatch; border-width: 1px; border-color: #838383;
+                        accessible-role: button;
+                        accessible-label: entry.label;
+                        TouchArea { mouse-cursor: pointer; clicked => { root.pick-color(i); } }
+                    }
+                    if !entry.valid: Rectangle {
+                        x: parent.width - 171px; y: 0px; width: 104px; height: 28px;
+                        border-width: 1px; border-color: #d23939;
+                    }
+                    SettingsInputBox {
+                        x: parent.width - 169px; width: 100px; text: entry.value;
+                        changed => { root.edit-color(i, self.text); }
+                    }
+                    ActionButton {
+                        x: parent.width - 64px; width: 64px; caption: I18n.settings-reset;
+                        hit => { root.reset-color(i); }
+                    }
+                }
+            }
+            ScrollBar {
+                x: parent.width - 10px; y: 8px; width: 6px; height: parent.height - 16px;
+                viewport-height: color-flick.height; content-height: color-flick.content-height;
+                content-y <=> color-flick.content-y;
+            }
+        }
+
+        if root.category == 2: Rectangle {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
             audio-flick := Flickable {
                 x: 0px; y: 0px; width: parent.width; height: parent.height;
@@ -657,7 +831,7 @@ export component SettingsWindow inherits Window {
                     x: 20px; y: 14px; width: parent.width - 40px; height: 478px;
                     audio-title := Text {
                         x: 0px; y: 0px; text: I18n.settings-audio-title;
-                        color: Theme.text-primary; font-size: 15px; font-weight: 600;
+                        color: Theme.text-primary; font-size: 15px * Theme.font-scale; font-weight: 600;
                     }
                     HintText {
                         x: audio-title.preferred-width + 14px; y: 3px; width: parent.width - self.x;
@@ -673,11 +847,11 @@ export component SettingsWindow inherits Window {
                             x: 8px; width: parent.width - 26px; height: parent.height;
                             text: root.device-index >= 0 && root.device-index < root.device-labels.length
                                 ? root.device-labels[root.device-index] : I18n.settings-output-device-default;
-                            color: Theme.text-primary; font-size: 13px; vertical-alignment: center; overflow: elide;
+                            color: Theme.text-primary; font-size: 13px * Theme.font-scale; vertical-alignment: center; overflow: elide;
                         }
                         Text {
                             x: parent.width - 18px; width: 14px; height: parent.height;
-                            text: "▾"; color: Theme.text-primary; font-size: 11px;
+                            text: "▾"; color: Theme.text-primary; font-size: 11px * Theme.font-scale;
                             horizontal-alignment: center; vertical-alignment: center;
                         }
                         TouchArea {
@@ -711,7 +885,7 @@ export component SettingsWindow inherits Window {
                     Rectangle { x: 0px; y: 212px; width: parent.width; height: 1px; background: Theme.section-divider; }
                     Text {
                         x: 0px; y: 224px; text: I18n.settings-step-section;
-                        color: Theme.text-primary; font-size: 13px; font-weight: 600;
+                        color: Theme.text-primary; font-size: 13px * Theme.font-scale; font-weight: 600;
                     }
                     SmallResetButton {
                         x: parent.width - 60px; y: 220px;
@@ -778,7 +952,7 @@ export component SettingsWindow inherits Window {
         }
 
         // Category 2: Waveform, Minimap & Cache
-        if root.category == 2: Rectangle {
+        if root.category == 3: Rectangle {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
             wave-flick := Flickable {
                 x: 0px; y: 0px; width: parent.width; height: parent.height;
@@ -787,7 +961,7 @@ export component SettingsWindow inherits Window {
                     x: 20px; y: 14px; width: parent.width - 40px; height: 557px;
                     wave-title := Text {
                         x: 0px; y: 0px; text: I18n.settings-waveform-title;
-                        color: Theme.text-primary; font-size: 15px; font-weight: 600;
+                        color: Theme.text-primary; font-size: 15px * Theme.font-scale; font-weight: 600;
                     }
                     HintText {
                         x: wave-title.preferred-width + 14px; y: 3px; width: parent.width - self.x;
@@ -797,7 +971,7 @@ export component SettingsWindow inherits Window {
                     // Section: Waveform
                     Text {
                         x: 0px; y: 36px; text: I18n.settings-waveform-section;
-                        color: Theme.text-primary; font-size: 13px; font-weight: 600;
+                        color: Theme.text-primary; font-size: 13px * Theme.font-scale; font-weight: 600;
                     }
                     SmallResetButton {
                         x: parent.width - 60px; y: 32px;
@@ -837,7 +1011,7 @@ export component SettingsWindow inherits Window {
                     Rectangle { x: 0px; y: 208px; width: parent.width; height: 1px; background: Theme.section-divider; }
                     Text {
                         x: 0px; y: 220px; text: I18n.settings-minimap-section;
-                        color: Theme.text-primary; font-size: 13px; font-weight: 600;
+                        color: Theme.text-primary; font-size: 13px * Theme.font-scale; font-weight: 600;
                     }
                     SmallResetButton {
                         x: parent.width - 60px; y: 216px;
@@ -861,7 +1035,7 @@ export component SettingsWindow inherits Window {
                     Rectangle { x: 0px; y: 320px; width: parent.width; height: 1px; background: Theme.section-divider; }
                     Text {
                         x: 0px; y: 332px; text: I18n.settings-cache-section;
-                        color: Theme.text-primary; font-size: 13px; font-weight: 600;
+                        color: Theme.text-primary; font-size: 13px * Theme.font-scale; font-weight: 600;
                     }
                     SmallResetButton {
                         x: parent.width - 60px; y: 328px;
@@ -881,7 +1055,7 @@ export component SettingsWindow inherits Window {
                     }
                     HintText {
                         x: 238px; y: 392px; width: parent.width - 238px; height: 28px;
-                        vertical-alignment: center; color: Theme.text-muted; font-size: 13px;
+                        vertical-alignment: center; color: Theme.text-muted; font-size: 13px * Theme.font-scale;
                         text: I18n.settings-cache-threshold-unit;
                     }
 
@@ -899,7 +1073,7 @@ export component SettingsWindow inherits Window {
                         Text {
                             text: unit;
                             color: root.cache-limit-unit == u ? Theme.btn-primary-fg : Theme.text-primary;
-                            font-size: 12px;
+                            font-size: 12px * Theme.font-scale;
                             horizontal-alignment: center; vertical-alignment: center;
                         }
                         uarea := TouchArea {
@@ -943,11 +1117,11 @@ export component SettingsWindow inherits Window {
         }
 
         // Category 3: Advanced & Logging
-        if root.category == 3: Rectangle {
+        if root.category == 4: Rectangle {
             x: 20px; y: 14px; width: parent.width - 40px; height: parent.height - 20px;
             adv-title := Text {
                 x: 0px; y: 0px; text: I18n.settings-advanced-title;
-                color: Theme.text-primary; font-size: 15px; font-weight: 600;
+                color: Theme.text-primary; font-size: 15px * Theme.font-scale; font-weight: 600;
             }
             HintText {
                 x: adv-title.preferred-width + 14px; y: 3px; width: parent.width - self.x;
@@ -972,7 +1146,7 @@ export component SettingsWindow inherits Window {
             Rectangle { x: 0px; y: 136px; width: parent.width; height: 1px; background: Theme.section-divider; }
             Text {
                 x: 0px; y: 148px; text: I18n.settings-portable-section;
-                color: Theme.text-primary; font-size: 13px; font-weight: 600;
+                color: Theme.text-primary; font-size: 13px * Theme.font-scale; font-weight: 600;
             }
             ActionButton {
                 x: 0px; y: 178px; width: 160px;
@@ -1004,7 +1178,7 @@ export component SettingsWindow inherits Window {
             x: 16px; y: 4px; width: parent.width - 32px; height: 14px;
             text: root.error-text != "" ? root.error-text : root.dirty ? I18n.settings-dirty : "";
             color: root.error-text != "" ? Theme.text-notice : Theme.text-success;
-            font-size: 12px;
+            font-size: 12px * Theme.font-scale;
             vertical-alignment: center;
             overflow: elide;
         }
@@ -1056,7 +1230,7 @@ export component SettingsWindow inherits Window {
                         x: 8px; width: parent.width - 16px; height: parent.height;
                         text: label;
                         color: i == root.language-index ? Theme.popup-selected-fg : Theme.text-primary;
-                        font-size: 13px;
+                        font-size: 13px * Theme.font-scale;
                         vertical-alignment: center; overflow: elide;
                     }
                     larea := TouchArea {
@@ -1105,7 +1279,7 @@ export component SettingsWindow inherits Window {
                         x: 8px; width: parent.width - 16px; height: parent.height;
                         text: label;
                         color: i == root.device-index ? Theme.popup-selected-fg : Theme.text-primary;
-                        font-size: 13px;
+                        font-size: 13px * Theme.font-scale;
                         vertical-alignment: center; overflow: elide;
                     }
                     darea := TouchArea {

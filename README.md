@@ -13,6 +13,7 @@ Rusty Potato Player (`v1.4.0`) is a lightweight, portable Windows x64 music play
 - **Interactive Waveform & Minimap**: Left-flow playback, playhead-anchored zooming (keeps the playhead at 1/4 from the left), minimap resize handles and frame panning, seconds / percentage range toggle, compact waveform-hidden mode, and selective `.wfp` overview caching (default: saves scans taking 1.0 s or longer, up to 3 MiB).
 - **Precision Listening Controls**: 0.25×–2.0× playback speed (with pitch shift via Sinc 256 + Linear resampling), single-track repeat with configurable restart wait time (0–60 s), A–B range looping, and numeric seek / waveform range dialogs (seconds or `%`).
 - **Windows Integration & Portability**: Single standalone `.exe` with portable `data/` storage (`settings.toml`, `recent.toml`, optional debug logs, waveform cache), automatic Windows default output tracking and preferred-device reconnection, taskbar thumbnail controls, always-on-top, window size lock, fullscreen, light / dark / system theme (live OS sync), and customizable hotkeys.
+- **Appearance** — Choose an installed font and text size in Settings → General. Save one custom palette in Settings → Colors and select it from the theme menu.
 - **Extensible Localization (TOML)**: Built-in `ja_jp` and `en_us` (follows the OS display language by default). Place additional `<locale>.toml` files in `data/lang/` next to the executable to add or override languages.
 
 ## Performance vs. WPF `1.3.0-beta`

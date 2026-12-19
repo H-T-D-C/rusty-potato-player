@@ -65,7 +65,9 @@
 [general]
 always_on_top = false  # 表示 → 常に最前面
 language = "system"  # "system"（OS 表示言語に追従）/ "ja_jp" / "en_us" / 外部言語コード
-theme = "system"  # "light" / "dark" / "system"（既定は Windows の設定に追従）
+theme = "system"  # "light" / "dark" / "system" / "custom"
+font_family = ""  # 空は Yu Gothic UI を使用
+font_scale_percent = 100
 restore_volume = true
 restore_speed = true
 restore_loop_track = true
@@ -113,6 +115,8 @@ mute = ""  # 割り当て解除
 設定画面から保存するときは、既存の TOML 文書で変更した値だけを更新する。項目の前のコメント、値の右側のコメント、項目の順番、未変更の設定を維持する。実装候補は [toml_edit](https://docs.rs/toml_edit/latest/toml_edit/)。
 
 「音の正規化」の測定値は実行ファイル横の data/loudness/ に最大256件保存する。波形のキャッシュとは独立しており、アプリ終了後にこのフォルダー内の測定ファイルを削除すると次回再解析する。正規化のオフ操作で保存済みの測定値は消去しない。
+
+カスタム配色は1件を保存する。`[custom_theme].base` は `"light"` または `"dark"`。`[custom_theme.colors]` には基準と異なる色のみを `#RRGGBB` または半透明項目の `#RRGGBBAA` で保存する。テーマの切替で配色は消えない。指定フォントがないPCでは既定の書体を使用し、設定値は保持する。
 
 ## 配置案
 

@@ -6,6 +6,7 @@ mod dialog;
 mod hotkeys;
 mod i18n;
 mod logger;
+mod personalization;
 mod playback;
 mod recent;
 mod settings;

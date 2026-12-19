@@ -5,6 +5,7 @@ use crate::{
     hotkeys::{ACTIONS, Hotkeys, capture_binding},
     i18n::{I18nManager, LanguageOption},
     logger::Logger,
+    personalization::{self, CustomTheme},
     playback::{LoopRange, Repeat, Transport, position_fraction, position_frame, step_frame, time},
     recent::{MAX_LIMIT, Recent},
     settings::{self, Settings, ThemeMode},
@@ -187,6 +188,7 @@ struct App {
     output_ready: bool,
     size_locked: bool,
     os_light: bool,
+    installed_fonts: Option<std::collections::BTreeSet<String>>,
     i18n: I18nManager,
     settings_win: Option<SettingsWindow>,
     settings_devices: Vec<DeviceEntry>,
@@ -484,18 +486,59 @@ impl App {
     }
 
     fn is_light(&self) -> bool {
-        self.prefs.theme.resolve_light(self.os_light)
+        if self.prefs.theme == ThemeMode::Custom {
+            self.prefs
+                .custom_theme
+                .as_ref()
+                .is_some_and(|custom| custom.light)
+        } else {
+            self.prefs.theme.resolve_light(self.os_light)
+        }
     }
 
     fn sync_theme(&mut self, ui: &Player) {
         let light = self.is_light();
         ui.set_theme_mode(self.prefs.theme.to_index());
-        ui.global::<Theme>().set_light(light);
-        if let Some(settings) = &self.settings_win {
-            settings.global::<Theme>().set_light(light);
+        let custom = self
+            .prefs
+            .custom_theme
+            .as_ref()
+            .filter(|_| self.prefs.theme == ThemeMode::Custom);
+        let colors = custom.map(personalization::wave_colors);
+        if !self.prefs.font_family.is_empty() && self.installed_fonts.is_none() {
+            self.installed_fonts = Some(personalization::installed_fonts());
         }
-        if self.view.light != light {
+        let font = self
+            .installed_fonts
+            .as_ref()
+            .and_then(|fonts| {
+                fonts
+                    .iter()
+                    .find(|name| name.eq_ignore_ascii_case(&self.prefs.font_family))
+            })
+            .map_or(personalization::DEFAULT_FONT, String::as_str);
+        let apply = |theme: Theme<'_>| {
+            theme.set_light(light);
+            theme.set_light_speaker(custom.map_or(light, personalization::light_background));
+            theme.set_font_family(font.into());
+            theme.set_font_scale(self.prefs.font_scale as f32 / 100.);
+            theme.set_custom_colors(ModelRc::new(VecModel::from(custom.map_or_else(
+                Vec::new,
+                |palette| {
+                    personalization::COLORS
+                        .iter()
+                        .map(|spec| personalization::color(palette.resolve(spec)))
+                        .collect()
+                },
+            ))));
+        };
+        apply(ui.global::<Theme>());
+        if let Some(settings) = &self.settings_win {
+            apply(settings.global::<Theme>());
+        }
+        if self.view.light != light || self.view.colors != colors {
             self.view.light = light;
+            self.view.colors = colors;
             if self.info.is_some() && ui.get_waves() {
                 self.refresh(ui);
             }
@@ -506,12 +549,24 @@ impl App {
         if self.prefs.theme == mode {
             return;
         }
+        if mode == ThemeMode::Custom && self.prefs.custom_theme.is_none() {
+            self.prefs.custom_theme = Some(CustomTheme {
+                light: self.is_light(),
+                ..Default::default()
+            });
+        }
         self.prefs.theme = mode;
         self.sync_theme(ui);
-        if let Some(win) = &self.settings_win
-            && !win.get_dirty()
-        {
+        if let Some(win) = &self.settings_win {
             win.set_theme_mode(mode.to_index());
+            if win.get_custom_base() < 0 {
+                personalization::fill_colors(
+                    win,
+                    self.prefs.custom_theme.as_ref(),
+                    self.is_light(),
+                );
+            }
+            self.update_settings_dirty(ui, win);
         }
     }
 
@@ -525,6 +580,12 @@ impl App {
         // General
         self.refresh_settings_languages(win, &target.language);
         win.set_theme_mode(target.theme.to_index());
+        win.set_font_choice(target.font_family.as_str().into());
+        win.set_font_scale(target.font_scale);
+        win.set_font_search("".into());
+        self.filter_fonts(win, "");
+        personalization::fill_colors(win, target.custom_theme.as_ref(), self.is_light());
+        personalization::localize_colors(win, &self.i18n);
         win.set_restore_volume(target.restore_volume);
         win.set_remember_recent(target.remember_recent);
         win.set_recent_limit_text(target.recent_limit.to_string().into());
@@ -558,6 +619,25 @@ impl App {
         win.set_logging(target.logging);
     }
 
+    fn filter_fonts(&mut self, win: &SettingsWindow, query: &str) {
+        let fonts = self
+            .installed_fonts
+            .get_or_insert_with(personalization::installed_fonts);
+        let query = query.trim().to_lowercase();
+        let choice = win.get_font_choice();
+        let mut names = std::iter::once(self.i18n.tr("settings.font_default").into())
+            .chain(
+                fonts
+                    .iter()
+                    .filter(|name| name.to_lowercase().contains(&query))
+                    .map(|name| name.as_str().into()),
+            )
+            .collect::<Vec<SharedString>>();
+        let index = personalization::font_index(&mut names, choice);
+        win.set_font_options(ModelRc::new(VecModel::from(names)));
+        win.set_font_index(index);
+    }
+
     fn reset_settings_section(&mut self, ui: &Player, win: &SettingsWindow, section: &str) {
         let d = Settings::default();
         match section {
@@ -565,6 +645,10 @@ impl App {
             "general" => {
                 self.refresh_settings_languages(win, &d.language);
                 win.set_theme_mode(d.theme.to_index());
+                win.set_font_choice("".into());
+                win.set_font_scale(100);
+                win.set_font_search("".into());
+                self.filter_fonts(win, "");
                 win.set_restore_volume(d.restore_volume);
                 win.set_remember_recent(d.remember_recent);
                 win.set_recent_limit_text(d.recent_limit.to_string().into());
@@ -573,6 +657,7 @@ impl App {
                 win.set_restore_loop_track(d.restore_loop_track);
                 win.set_default_volume_text(d.default_volume.to_string().into());
             }
+            "colors" => personalization::fill_colors(win, None, self.is_light()),
             "playback" => {
                 win.set_normalize(d.normalize);
                 win.set_skip_seconds_text(settings::format_seconds(d.skip_ms).into());
@@ -715,11 +800,17 @@ impl App {
                 .collect(),
         )
         .map_err(|e| self.i18n.format_hotkey_error(&e))?;
+        let theme = ThemeMode::from_index(win.get_theme_mode());
+        let custom_theme = personalization::read_colors(win, theme == ThemeMode::Custom)
+            .ok_or_else(|| self.i18n.tr("settings.color_invalid").to_owned())?;
         Ok(Settings {
             language,
+            font_family: win.get_font_choice().into(),
+            font_scale: win.get_font_scale().clamp(90, 110),
+            custom_theme,
             always_on_top: base.always_on_top,
             normalize: win.get_normalize(),
-            theme: ThemeMode::from_index(win.get_theme_mode()),
+            theme,
             restore_volume: win.get_restore_volume(),
             restore_speed: win.get_restore_speed(),
             restore_loop_track: win.get_restore_loop_track(),
@@ -774,6 +865,19 @@ impl App {
             }
         };
         let prev = self.current_settings(ui);
+        let personalization_changed = next.theme != prev.theme
+            || next.custom_theme != prev.custom_theme
+            || next.font_family != prev.font_family
+            || next.font_scale != prev.font_scale;
+        // Keep the appearance and draft intact if the new appearance cannot be saved.
+        if personalization_changed {
+            if self.settings_broken || settings::save_changes(&self.saved_settings, &next).is_err()
+            {
+                win.set_error_text(self.i18n.tr("notice.settings_save_failed").into());
+                return false;
+            }
+            self.saved_settings = next.clone();
+        }
 
         if next.output_device != prev.output_device {
             self.preferred_device = next.output_device.clone();
@@ -793,8 +897,10 @@ impl App {
         if next.language != prev.language {
             self.i18n.set_language(&next.language);
             self.sync_language(ui);
+            personalization::localize_colors(win, &self.i18n);
+            self.filter_fonts(win, win.get_font_search().as_str());
         }
-        if next.theme != prev.theme {
+        if personalization_changed {
             self.sync_theme(ui);
         }
         if next.recent_limit != prev.recent_limit {
@@ -854,6 +960,7 @@ impl App {
             win.set_error_text("".into());
         } else {
             win.set_error_text(self.i18n.tr("notice.settings_save_failed").into());
+            return false;
         }
         win.set_dirty(false);
         true
@@ -1022,6 +1129,7 @@ impl App {
         };
         self.view = View {
             light: self.is_light(),
+            colors: self.view.colors,
             ..View::default()
         };
         self.minimap_anchor = None;
@@ -1284,7 +1392,10 @@ impl App {
                         ui.set_kbps(kbps as i32);
                     }
                 }
-                if let Some(mini) = img.mini {
+                if let Some(mini) = img.mini
+                    && img.view.colors == self.view.colors
+                    && img.view.light == self.view.light
+                {
                     ui.set_overview(Image::from_rgb8(mini));
                 }
                 if self.view == img.view {
@@ -1817,6 +1928,14 @@ fn open_settings(state: &Rc<RefCell<App>>, ui: &Player) {
                 );
                 return;
             };
+            personalization::bind_color_form(&win);
+            let win_weak = win.as_weak();
+            let st = state.clone();
+            win.on_filter_fonts(move |query| {
+                if let Some(win) = win_weak.upgrade() {
+                    st.borrow_mut().filter_fonts(&win, query.as_str());
+                }
+            });
             let ui_weak = ui.as_weak();
             let win_weak = win.as_weak();
             let st = state.clone();
@@ -2044,7 +2163,7 @@ fn open_settings(state: &Rc<RefCell<App>>, ui: &Player) {
         app.i18n.sync_global(&win.global::<I18n>());
         let current = app.current_settings(ui);
         app.fill_settings_form(&win, &current);
-        win.global::<Theme>().set_light(app.is_light());
+        app.sync_theme(ui);
     }
     win.set_lang_popup(false);
     win.set_device_popup(false);
@@ -2140,6 +2259,7 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
         output_ready: false,
         size_locked: false,
         os_light: false,
+        installed_fonts: None,
         i18n,
         settings_win: None,
         settings_devices: Vec::new(),
@@ -2425,6 +2545,7 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
             "size-locked" => state.borrow_mut().toggle_size_locked(&ui),
             "theme-light" => state.borrow_mut().set_theme_mode(&ui, ThemeMode::Light),
             "theme-dark" => state.borrow_mut().set_theme_mode(&ui, ThemeMode::Dark),
+            "theme-custom" => state.borrow_mut().set_theme_mode(&ui, ThemeMode::Custom),
             "theme-system" => state.borrow_mut().set_theme_mode(&ui, ThemeMode::System),
             "move" => {
                 ui.window().with_winit_window(|window| {
