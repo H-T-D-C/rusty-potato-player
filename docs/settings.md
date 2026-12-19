@@ -63,6 +63,7 @@
 
 ```toml
 [general]
+always_on_top = false  # 表示 → 常に最前面
 language = "system"  # "system"（OS 表示言語に追従）/ "ja_jp" / "en_us" / 外部言語コード
 theme = "system"  # "light" / "dark" / "system"（既定は Windows の設定に追従）
 restore_volume = true
@@ -73,6 +74,7 @@ remember_recent = true  # 読み込みに成功した曲を履歴に追加する
 recent_limit = 50  # 履歴の保存件数（1〜500）
 
 [audio]
+normalize = false  # その他 → 音の正規化、設定 → 音声・再生
 output_device = "default"  # Windows の既定。機器指定時は選択した機器の識別子
 
 [playback]
@@ -109,6 +111,8 @@ mute = ""  # 割り当て解除
 ```
 
 設定画面から保存するときは、既存の TOML 文書で変更した値だけを更新する。項目の前のコメント、値の右側のコメント、項目の順番、未変更の設定を維持する。実装候補は [toml_edit](https://docs.rs/toml_edit/latest/toml_edit/)。
+
+「音の正規化」の測定値は実行ファイル横の data/loudness/ に最大256件保存する。波形のキャッシュとは独立しており、アプリ終了後にこのフォルダー内の測定ファイルを削除すると次回再解析する。正規化のオフ操作で保存済みの測定値は消去しない。
 
 ## 配置案
 

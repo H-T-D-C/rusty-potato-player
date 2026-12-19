@@ -217,6 +217,8 @@ component SettingsInputBox inherits InputBox {
 export struct HotkeyRow { label: string, binding: string }
 
 export component SettingsWindow inherits Window {
+    in property <bool> stay-on-top;
+    always-on-top: self.stay-on-top;
     in property <[HotkeyRow]> hotkeys;
     callback capture-hotkey(int, string, int, int) -> bool;
     callback reset-hotkey(int);
@@ -261,6 +263,7 @@ export component SettingsWindow inherits Window {
     in property <[string]> language-labels;
     in-out property <int> language-index: 0;
     in-out property <int> theme-mode: 2;
+    in-out property <bool> normalize;
     in-out property <bool> restore-volume: true;
     in-out property <bool> restore-speed: true;
     in-out property <bool> restore-loop-track: true;
@@ -539,10 +542,15 @@ export component SettingsWindow inherits Window {
                                 ? root.language-labels[root.language-index] : I18n.settings-language-system;
                             color: Theme.text-primary; font-size: 13px; vertical-alignment: center; overflow: elide;
                         }
-                        Text {
-                            x: parent.width - 18px; width: 14px; height: parent.height;
-                            text: "▾"; color: Theme.text-primary; font-size: 11px;
-                            horizontal-alignment: center; vertical-alignment: center;
+                        Path {
+                            x: parent.width - 17px; y: (parent.height - self.height) / 2;
+                            width: 10px; height: 6px;
+                            viewbox-width: 10; viewbox-height: 6;
+                            fill: Theme.text-primary;
+                            MoveTo { x: 0; y: 0; }
+                            LineTo { x: 10; y: 0; }
+                            LineTo { x: 5; y: 6; }
+                            Close {}
                         }
                         TouchArea {
                             clicked => {
@@ -644,9 +652,9 @@ export component SettingsWindow inherits Window {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
             audio-flick := Flickable {
                 x: 0px; y: 0px; width: parent.width; height: parent.height;
-                content-height: 424px;
+                content-height: 498px;
                 Rectangle {
-                    x: 20px; y: 14px; width: parent.width - 40px; height: 404px;
+                    x: 20px; y: 14px; width: parent.width - 40px; height: 478px;
                     audio-title := Text {
                         x: 0px; y: 0px; text: I18n.settings-audio-title;
                         color: Theme.text-primary; font-size: 15px; font-weight: 600;
@@ -689,63 +697,74 @@ export component SettingsWindow inherits Window {
                         text: I18n.settings-output-device-hint;
                     }
 
-                    Rectangle { x: 0px; y: 138px; width: parent.width; height: 1px; background: Theme.section-divider; }
+                    CheckItem {
+                        x: 0px; y: 136px; width: parent.width;
+                        checked <=> root.normalize;
+                        caption: I18n.menu-normalize;
+                        toggled => { root.edited(); }
+                    }
+                    HintText {
+                        x: 22px; y: 162px; width: parent.width - 22px;
+                        text: I18n.settings-normalize-hint;
+                    }
+
+                    Rectangle { x: 0px; y: 212px; width: parent.width; height: 1px; background: Theme.section-divider; }
                     Text {
-                        x: 0px; y: 150px; text: I18n.settings-step-section;
+                        x: 0px; y: 224px; text: I18n.settings-step-section;
                         color: Theme.text-primary; font-size: 13px; font-weight: 600;
                     }
                     SmallResetButton {
-                        x: parent.width - 60px; y: 146px;
+                        x: parent.width - 60px; y: 220px;
                         hit => { root.reset-section("playback"); }
                     }
 
-                    FormLabel { x: 0px; y: 180px; width: 160px; height: 28px; text: I18n.settings-skip-seconds; }
+                    FormLabel { x: 0px; y: 254px; width: 160px; height: 28px; text: I18n.settings-skip-seconds; }
                     SettingsInputBox {
-                        x: 164px; y: 180px; width: 76px;
+                        x: 164px; y: 254px; width: 76px;
                         text <=> root.skip-seconds-text;
                         changed => { root.edited(); }
                     }
-                    UnitLabel { x: 246px; y: 180px; width: parent.width - 246px; height: 28px; text: I18n.settings-skip-unit; }
+                    UnitLabel { x: 246px; y: 254px; width: parent.width - 246px; height: 28px; text: I18n.settings-skip-unit; }
 
-                    FormLabel { x: 0px; y: 216px; width: 160px; height: 28px; text: I18n.settings-nudge-seconds; }
+                    FormLabel { x: 0px; y: 290px; width: 160px; height: 28px; text: I18n.settings-nudge-seconds; }
                     SettingsInputBox {
-                        x: 164px; y: 216px; width: 76px;
+                        x: 164px; y: 290px; width: 76px;
                         text <=> root.nudge-seconds-text;
                         changed => { root.edited(); }
                     }
-                    UnitLabel { x: 246px; y: 216px; width: parent.width - 246px; height: 28px; text: I18n.settings-nudge-unit; }
+                    UnitLabel { x: 246px; y: 290px; width: parent.width - 246px; height: 28px; text: I18n.settings-nudge-unit; }
 
-                    FormLabel { x: 0px; y: 252px; width: 160px; height: 28px; text: I18n.settings-volume-step-key; }
+                    FormLabel { x: 0px; y: 326px; width: 160px; height: 28px; text: I18n.settings-volume-step-key; }
                     SettingsInputBox {
-                        x: 164px; y: 252px; width: 76px;
+                        x: 164px; y: 326px; width: 76px;
                         text <=> root.volume-step-key-text;
                         changed => { root.edited(); }
                     }
-                    UnitLabel { x: 246px; y: 252px; width: parent.width - 246px; height: 28px; text: I18n.settings-volume-step-key-unit; }
+                    UnitLabel { x: 246px; y: 326px; width: parent.width - 246px; height: 28px; text: I18n.settings-volume-step-key-unit; }
 
-                    FormLabel { x: 0px; y: 288px; width: 160px; height: 28px; text: I18n.settings-volume-step-wheel; }
+                    FormLabel { x: 0px; y: 362px; width: 160px; height: 28px; text: I18n.settings-volume-step-wheel; }
                     SettingsInputBox {
-                        x: 164px; y: 288px; width: 76px;
+                        x: 164px; y: 362px; width: 76px;
                         text <=> root.volume-step-wheel-text;
                         changed => { root.edited(); }
                     }
-                    UnitLabel { x: 246px; y: 288px; width: parent.width - 246px; height: 28px; text: I18n.settings-volume-step-wheel-unit; }
+                    UnitLabel { x: 246px; y: 362px; width: parent.width - 246px; height: 28px; text: I18n.settings-volume-step-wheel-unit; }
 
-                    FormLabel { x: 0px; y: 324px; width: 160px; height: 28px; text: I18n.settings-speed-step; }
+                    FormLabel { x: 0px; y: 398px; width: 160px; height: 28px; text: I18n.settings-speed-step; }
                     SettingsInputBox {
-                        x: 164px; y: 324px; width: 76px;
+                        x: 164px; y: 398px; width: 76px;
                         text <=> root.speed-step-text;
                         changed => { root.edited(); }
                     }
-                    UnitLabel { x: 246px; y: 324px; width: parent.width - 246px; height: 28px; text: I18n.settings-speed-step-unit; }
+                    UnitLabel { x: 246px; y: 398px; width: parent.width - 246px; height: 28px; text: I18n.settings-speed-step-unit; }
 
-                    FormLabel { x: 0px; y: 360px; width: 160px; height: 28px; text: I18n.settings-loop-wait; }
+                    FormLabel { x: 0px; y: 434px; width: 160px; height: 28px; text: I18n.settings-loop-wait; }
                     SettingsInputBox {
-                        x: 164px; y: 360px; width: 76px;
+                        x: 164px; y: 434px; width: 76px;
                         text <=> root.loop-wait-text;
                         changed => { root.edited(); }
                     }
-                    UnitLabel { x: 246px; y: 360px; width: parent.width - 246px; height: 28px; text: I18n.settings-loop-wait-unit; }
+                    UnitLabel { x: 246px; y: 434px; width: parent.width - 246px; height: 28px; text: I18n.settings-loop-wait-unit; }
                 }
             }
             ScrollBar {

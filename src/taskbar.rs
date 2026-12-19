@@ -131,6 +131,28 @@ struct Hook {
     created_message: u32,
 }
 
+/// Keep settings above the main window even within the topmost group.
+pub fn own_settings_window(owner: &Window, settings: &Window) {
+    use windows::Win32::UI::WindowsAndMessaging::{GWLP_HWNDPARENT, SetWindowLongPtrW};
+    let (Ok(owner), Ok(settings)) = (owner.window_handle(), settings.window_handle()) else {
+        return;
+    };
+    let (RawWindowHandle::Win32(owner), RawWindowHandle::Win32(settings)) =
+        (owner.as_raw(), settings.as_raw())
+    else {
+        return;
+    };
+    // SAFETY: Both live top-level windows belong to this UI thread. For a top-level
+    // window GWLP_HWNDPARENT sets the owner, preserving independent input.
+    unsafe {
+        SetWindowLongPtrW(
+            HWND(settings.hwnd.get() as _),
+            GWLP_HWNDPARENT,
+            owner.hwnd.get(),
+        );
+    }
+}
+
 pub fn install(ui: &Player, window: &Window) {
     let Ok(handle) = window.window_handle() else {
         return;

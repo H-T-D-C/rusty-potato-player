@@ -8,6 +8,7 @@ description = "Lightweight portable Windows music player for close listening to 
 [dependencies]
 audioadapter-buffers = "5"
 cpal = "0.16"
+ebur128 = { version = "0.1.11", default-features = false }
 rtrb = "0.4"
 rubato = { version = "5.1", default-features = false }
 slint = { version = "~1.19", default-features = false, features = ["std", "compat-1-2", "unstable-winit-030", "renderer-software"] }

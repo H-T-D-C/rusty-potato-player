@@ -63,6 +63,8 @@ pub struct Settings {
     // [general]
     pub language: String,
     pub theme: ThemeMode,
+    pub always_on_top: bool,
+    pub normalize: bool,
     pub restore_volume: bool,
     pub restore_speed: bool,
     pub restore_loop_track: bool,
@@ -103,6 +105,8 @@ impl Default for Settings {
         Self {
             language: crate::i18n::SYSTEM_LANGUAGE.into(),
             theme: ThemeMode::System,
+            always_on_top: false,
+            normalize: false,
             restore_volume: true,
             restore_speed: true,
             restore_loop_track: true,
@@ -327,6 +331,22 @@ pub fn parse(text: &str) -> LoadOutcome {
             None => invalid.push("general.language"),
         }
     }
+    read_bool(
+        &doc,
+        "general",
+        "always_on_top",
+        "general.always_on_top",
+        &mut settings.always_on_top,
+        &mut invalid,
+    );
+    read_bool(
+        &doc,
+        "audio",
+        "normalize",
+        "audio.normalize",
+        &mut settings.normalize,
+        &mut invalid,
+    );
     if let Some(item) = section_item(&doc, "general", "theme", &mut invalid) {
         match item.as_str().and_then(ThemeMode::from_str_value) {
             Some(mode) => settings.theme = mode,
@@ -683,6 +703,24 @@ fn write_if<T: PartialEq>(
 fn apply_diff(doc: &mut DocumentMut, initial: &Settings, current: &Settings) -> io::Result<bool> {
     let mut changed = false;
     // [general]
+    write_if(
+        doc,
+        "general",
+        "always_on_top",
+        &initial.always_on_top,
+        &current.always_on_top,
+        |&v| Value::from(v),
+        &mut changed,
+    )?;
+    write_if(
+        doc,
+        "audio",
+        "normalize",
+        &initial.normalize,
+        &current.normalize,
+        |&v| Value::from(v),
+        &mut changed,
+    )?;
     write_if(
         doc,
         "general",
@@ -1300,6 +1338,8 @@ cache_limit_bytes = -1
         let next = Settings {
             language: "en_us".into(),
             theme: ThemeMode::Light,
+            always_on_top: true,
+            normalize: true,
             restore_volume: false,
             restore_speed: false,
             restore_loop_track: false,
@@ -1357,6 +1397,15 @@ cache_limit_bytes = -1
         assert_eq!(read_hotkeys(&doc), Some(current.hotkeys));
         assert!(doc.to_string().contains("play = \"Space\" # custom"));
         assert!(doc.to_string().contains("unknown = \"value\""));
+    }
+
+    #[test]
+    fn normalization_and_window_level_are_opt_in() {
+        for input in ["", "[audio]\nnormalize=1\n[general]\nalways_on_top='yes'"] {
+            let loaded = parse(input);
+            assert!(!loaded.settings.normalize && !loaded.settings.always_on_top);
+            assert_eq!(loaded.notice.is_some(), !input.is_empty());
+        }
     }
 
     #[test]

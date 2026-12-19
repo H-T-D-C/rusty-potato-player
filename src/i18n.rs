@@ -455,6 +455,8 @@ impl I18nManager {
         set_tr!(set_menu_loop_track, "menu.loop_track");
         set_tr!(set_menu_loop_clear, "menu.loop_clear");
 
+        set_tr!(set_menu_normalize, "menu.normalize");
+        set_tr!(set_settings_normalize_hint, "settings.normalize_hint");
         set_tr!(set_menu_always_on_top, "menu.always_on_top");
         set_tr!(set_menu_lock_window_size, "menu.lock_window_size");
         set_tr!(set_menu_waveform, "menu.waveform");

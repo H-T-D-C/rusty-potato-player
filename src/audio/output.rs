@@ -266,10 +266,40 @@ struct Frame {
     stereo: [f32; 2],
 }
 
+// Owned by the callback. Start cached tracks and replacement devices at full correction.
+#[derive(Default)]
+struct GainRamp {
+    current: f32,
+    target: f32,
+    step: f32,
+    left: u32,
+}
+
+impl GainRamp {
+    fn next(&mut self, target: f32, rate: u32) -> f32 {
+        if self.target != target {
+            if self.target == 0. {
+                self.current = target;
+            } else {
+                self.left = (rate / 2).max(1);
+                self.step = (target - self.current) / self.left as f32;
+            }
+            self.target = target;
+        }
+        if self.left > 0 {
+            self.left -= 1;
+            // Avoid accumulating rounding error and jumping on the last frame.
+            self.current = self.target - self.left as f32 * self.step;
+        }
+        self.current
+    }
+}
+
 struct Controls {
     epoch: AtomicU32,
     playing: AtomicBool,
     volume: AtomicU32,
+    normalization: AtomicU32,
     failed: AtomicBool,
 }
 
@@ -313,6 +343,7 @@ impl Output {
             epoch: AtomicU32::new(0),
             playing: AtomicBool::new(false),
             volume: AtomicU32::new(0),
+            normalization: AtomicU32::new(1f32.to_bits()),
             failed: AtomicBool::new(false),
         });
         let stream = match supported.sample_format() {
@@ -334,6 +365,11 @@ impl Output {
 
     pub fn set_playing(&self, playing: bool) {
         self.controls.playing.store(playing, Ordering::Release);
+    }
+    pub fn normalize(&self, gain: f32) {
+        self.controls
+            .normalization
+            .store(gain.to_bits(), Ordering::Relaxed);
     }
     pub fn volume(&self, percent: u32) {
         self.controls.volume.store(percent, Ordering::Relaxed);
@@ -378,6 +414,8 @@ fn stream<T: SizedSample + FromSample<f32>>(
 ) -> Result<Stream> {
     let channels = config.channels as usize;
     let errors = ctl.clone();
+    let rate = config.sample_rate.0;
+    let mut ramp = GainRamp::default();
     Ok(device.build_output_stream(
         config,
         move |data: &mut [T], _| {
@@ -393,7 +431,8 @@ fn stream<T: SizedSample + FromSample<f32>>(
             if !ctl.playing.load(Ordering::Acquire) {
                 return;
             }
-            let gain = ctl.volume.load(Ordering::Relaxed) as f32 / 100.;
+            let volume = ctl.volume.load(Ordering::Relaxed) as f32 / 100.;
+            let target = f32::from_bits(ctl.normalization.load(Ordering::Relaxed));
             for frame in data.chunks_exact_mut(channels) {
                 if !ring.peek().is_ok_and(|f| f.epoch == epoch) {
                     break;
@@ -401,6 +440,7 @@ fn stream<T: SizedSample + FromSample<f32>>(
                 let Ok(Frame { stereo: [l, r], .. }) = ring.pop() else {
                     break;
                 };
+                let gain = volume * ramp.next(target, rate);
                 if channels == 1 {
                     frame[0] = T::from_sample(((l + r) * 0.5 * gain).clamp(-1., 1.));
                 } else {
@@ -417,6 +457,36 @@ fn stream<T: SizedSample + FromSample<f32>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn gain_changes_over_half_a_second_and_can_reverse() {
+        let mut ramp = GainRamp::default();
+        assert_eq!(ramp.next(0.5, 8), 0.5);
+        assert_eq!(ramp.next(1., 8), 0.625);
+        assert_eq!(ramp.next(1., 8), 0.75);
+        for _ in 0..4 {
+            ramp.next(0.5, 8);
+        }
+        assert_eq!(ramp.current, 0.5);
+        assert_eq!(ramp.next(1., 8) * 0., 0.);
+    }
+
+    #[test]
+    fn normalization_ramp_is_smooth_at_high_sample_rates() {
+        for rate in [44100, 48000, 96000, 192000] {
+            let mut ramp = GainRamp::default();
+            let mut last = ramp.next(1., rate);
+            for target in [1.002, 0.3, 1.] {
+                let step = (target - last) / (rate / 2) as f32;
+                for _ in 0..rate / 2 {
+                    let value = ramp.next(target, rate);
+                    assert!((value - last - step).abs() < 0.0000003);
+                    last = value;
+                }
+                assert_eq!(last, target);
+            }
+        }
+    }
 
     #[test]
     fn menu_entries_mark_default_and_connected_preferred_device() {

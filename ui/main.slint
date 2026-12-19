@@ -145,6 +145,7 @@ export component Player inherits Window {
     in property <[string]> device-labels;
     in property <bool> is-maximized;
     in property <bool> is-fullscreen;
+    in property <bool> normalize;
     in property <bool> stay-on-top;
     in property <bool> size-locked;
     always-on-top: self.stay-on-top;
@@ -153,7 +154,7 @@ export component Player inherits Window {
     in-out property <float> menu-opacity: 1.0;
 
     private property <bool> show-minimap: root.waves && root.minimap-visible;
-    private property <length> base-height: !root.waves ? 160px : root.minimap-visible ? (214px + root.minimap-height) : 212px;
+    private property <length> base-height: !root.waves ? 160px : root.minimap-visible ? (198px + root.minimap-height) : 196px;
     private property <length> side: long-track ? 72px : 48px;
     out property <length> plot-width: self.width - 2 * side;
     private property <bool> can-resize: !root.is-maximized && !root.is-fullscreen && !root.size-locked;
@@ -533,33 +534,36 @@ export component Player inherits Window {
         }
     }
 
-    // Visible range label (below minimap, click to toggle seconds / percent)
-    if waves && ready: Label {
-        x: (parent.width - 240px) / 2;
-        y: seek.y + (root.show-minimap ? (root.minimap-height + 24px) : 22px);
-        width: 240px;
+    // Share one row instead of reserving an empty line for loop hints.
+    Rectangle {
+        x: 9px; width: parent.width - 18px;
+        y: seek.y + (root.show-minimap ? root.minimap-height + 24px : 22px);
         height: 16px;
-        text: root.range-percent ? I18n.player-range-prefix + " " + round(root.span * 1000) / 10 + "%" : root.range-label;
-        horizontal-alignment: center;
-        font-size: 11px;
-        color: Theme.text-secondary;
-        TouchArea {
-            mouse-cursor: pointer;
-            clicked => { root.range-percent = !root.range-percent; }
-        }
-    }
+        private property <bool> has-status: root.notice != "" || root.loop-info != "";
+        private property <bool> show-range: root.waves && root.ready;
+        private property <length> range-width: self.has-status ? 156px : 240px;
 
-    // Notice / A-B loop stamp
-    Label {
-        x: 9px;
-        y: root.waves && root.ready
-            ? seek.y + (root.show-minimap ? (root.minimap-height + 40px) : 38px)
-            : seek.y + (root.show-minimap ? (root.minimap-height + 26px) : 26px);
-        width: root.width - 18px;
-        height: 16px;
-        color: root.notice != "" || root.range-active || root.loop-b < 0 ? Theme.text-notice : Theme.text-loop-inactive;
-        text: root.notice != "" ? root.notice : root.loop-info;
-        horizontal-alignment: root.notice != "" ? left : center;
+        if show-range: Label {
+            width: parent.range-width;
+            x: parent.has-status ? parent.width - self.width : (parent.width - self.width) / 2;
+            height: parent.height;
+            text: root.range-percent ? I18n.player-range-prefix + " " + round(root.span * 1000) / 10 + "%" : root.range-label;
+            horizontal-alignment: parent.has-status ? right : center;
+            font-size: 11px;
+            color: Theme.text-secondary;
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.range-percent = !root.range-percent; }
+            }
+        }
+        if has-status: Label {
+            x: 0px;
+            width: parent.width - (parent.show-range ? parent.range-width + 8px : 0px);
+            height: parent.height;
+            color: root.notice != "" || root.range-active || root.loop-b < 0 ? Theme.text-notice : Theme.text-loop-inactive;
+            text: root.notice != "" ? root.notice : root.loop-info;
+            horizontal-alignment: root.notice != "" || parent.show-range ? left : center;
+        }
     }
 
     // Bottom transport and volume bar
@@ -704,6 +708,7 @@ export component Player inherits Window {
         menu == 3 ? [
             {name: I18n.menu-mute-toggle, shortcut: root.shortcut-label("mute", root.hotkey-labels), cmd: "mute", checked: root.muted, sep: false, submenu: false, disabled: false},
             {name: I18n.menu-output-device, shortcut: "", cmd: "noop", checked: false, sep: true, submenu: true, disabled: false},
+            {name: I18n.menu-normalize, shortcut: "", cmd: "normalize", checked: root.normalize, sep: false, submenu: false, disabled: false},
             {name: I18n.menu-about, shortcut: "", cmd: "about", checked: false, sep: true, submenu: false, disabled: false},
         ] :
         [];

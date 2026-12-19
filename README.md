@@ -9,6 +9,7 @@ Rusty Potato Player (`v1.4.0`) is a lightweight, portable Windows x64 music play
 ## Highlights
 
 - **Local Audio Playback**: WAV (PCM), MP3, FLAC, and Ogg Vorbis (mono / stereo), with metadata title/artist display, average audio bitrate, sample rate, and channel info.
+- **Optional volume normalization** — Enable it in Other or Settings → Audio & Playback. The first play starts at your chosen volume and adjusts after analysis. Measurements are cached in `data/loudness/` for subsequent plays.
 - **Interactive Waveform & Minimap**: Left-flow playback, playhead-anchored zooming (keeps the playhead at 1/4 from the left), minimap resize handles and frame panning, seconds / percentage range toggle, compact waveform-hidden mode, and selective `.wfp` overview caching (default: saves scans taking 1.0 s or longer, up to 3 MiB).
 - **Precision Listening Controls**: 0.25×–2.0× playback speed (with pitch shift via Sinc 256 + Linear resampling), single-track repeat with configurable restart wait time (0–60 s), A–B range looping, and numeric seek / waveform range dialogs (seconds or `%`).
 - **Windows Integration & Portability**: Single standalone `.exe` with portable `data/` storage (`settings.toml`, `recent.toml`, optional debug logs, waveform cache), automatic Windows default output tracking and preferred-device reconnection, taskbar thumbnail controls, always-on-top, window size lock, fullscreen, light / dark / system theme (live OS sync), and customizable hotkeys.

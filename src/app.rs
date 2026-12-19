@@ -30,7 +30,7 @@ use std::{
     rc::Rc,
     sync::{
         Arc,
-        atomic::AtomicU64,
+        atomic::{AtomicU64, Ordering},
         mpsc::{self, Sender},
     },
     thread::{self, JoinHandle},
@@ -104,9 +104,18 @@ fn base_window_height(waves: bool, minimap_visible: bool, minimap_height: i32) -
     if !waves {
         COMPACT_HEIGHT
     } else if minimap_visible {
-        214. + minimap_height as f64
+        198. + minimap_height as f64
     } else {
-        212.
+        196.
+    }
+}
+
+fn resized_minimap_height(current: f64, previous_min: f64, new_min: f64) -> f64 {
+    // Allow for rounding to physical pixels on fractional DPI scales.
+    if current <= previous_min + 0.5 {
+        new_min
+    } else {
+        current.max(new_min)
     }
 }
 
@@ -147,6 +156,7 @@ enum Update {
     Player(u64, Event, Instant),
     Wave(u64, Images, Instant),
     WaveError(u64),
+    Normalized(u64, u64, f32),
     SystemDeviceChanged,
     LoopWaitExpired(u64, u64),
 }
@@ -173,7 +183,8 @@ struct App {
     recent: Option<Recent>,
     cache_epoch: Arc<AtomicU64>,
     expanded_height: Option<f64>,
-    always_on_top: bool,
+    normalization_id: Arc<AtomicU64>,
+    output_ready: bool,
     size_locked: bool,
     os_light: bool,
     i18n: I18nManager,
@@ -350,7 +361,12 @@ impl App {
         }
     }
 
-    fn sync_minimap_layout(&self, ui: &Player) {
+    fn sync_minimap_layout(&self, ui: &Player, previous: &Settings) {
+        let previous_min = base_window_height(
+            ui.get_waves(),
+            previous.minimap_visible,
+            previous.minimap_height,
+        );
         let min_h = base_window_height(
             ui.get_waves(),
             self.prefs.minimap_visible,
@@ -361,8 +377,9 @@ impl App {
             if !window.is_maximized() {
                 let scale = window.scale_factor();
                 let size = window.inner_size().to_logical::<f64>(scale);
-                if size.height < min_h {
-                    let _ = window.request_inner_size(LogicalSize::new(size.width, min_h));
+                let height = resized_minimap_height(size.height, previous_min, min_h);
+                if (height - size.height).abs() > 0.5 {
+                    let _ = window.request_inner_size(LogicalSize::new(size.width, height));
                 }
             }
         });
@@ -516,6 +533,7 @@ impl App {
         win.set_restore_loop_track(target.restore_loop_track);
         win.set_default_volume_text(target.default_volume.to_string().into());
         // Audio & Playback
+        win.set_normalize(target.normalize);
         self.refresh_settings_devices(win, &target.output_device);
         win.set_skip_seconds_text(settings::format_seconds(target.skip_ms).into());
         win.set_nudge_seconds_text(settings::format_seconds(target.nudge_ms).into());
@@ -556,6 +574,7 @@ impl App {
                 win.set_default_volume_text(d.default_volume.to_string().into());
             }
             "playback" => {
+                win.set_normalize(d.normalize);
                 win.set_skip_seconds_text(settings::format_seconds(d.skip_ms).into());
                 win.set_nudge_seconds_text(settings::format_seconds(d.nudge_ms).into());
                 win.set_volume_step_key_text(d.volume_step_key.to_string().into());
@@ -698,6 +717,8 @@ impl App {
         .map_err(|e| self.i18n.format_hotkey_error(&e))?;
         Ok(Settings {
             language,
+            always_on_top: base.always_on_top,
+            normalize: win.get_normalize(),
             theme: ThemeMode::from_index(win.get_theme_mode()),
             restore_volume: win.get_restore_volume(),
             restore_speed: win.get_restore_speed(),
@@ -765,6 +786,9 @@ impl App {
 
         let minimap_changed = next.minimap_visible != prev.minimap_visible
             || next.minimap_height != prev.minimap_height;
+        if prev.normalize != next.normalize {
+            self.set_normalize(ui, next.normalize);
+        }
         self.prefs = next.clone();
         if next.language != prev.language {
             self.i18n.set_language(&next.language);
@@ -797,7 +821,7 @@ impl App {
         if next.waves != prev.waves {
             self.set_waves(ui, next.waves);
         } else if minimap_changed {
-            self.sync_minimap_layout(ui);
+            self.sync_minimap_layout(ui, &prev);
         }
         if minimap_changed && ui.get_waves() {
             self.refresh(ui);
@@ -941,10 +965,45 @@ impl App {
         );
     }
 
+    fn set_normalize(&mut self, ui: &Player, enabled: bool) {
+        self.prefs.normalize = enabled;
+        ui.set_normalize(enabled);
+        if let Some(win) = &self.settings_win {
+            win.set_normalize(enabled);
+            self.update_settings_dirty(ui, win);
+        }
+        if enabled && self.output_ready {
+            self.start_normalization(ui);
+        } else if !enabled && self.output_ready {
+            self.normalization_id.fetch_add(1, Ordering::Relaxed);
+            self.send(Command::Normalize(1.));
+        }
+    }
+
+    fn start_normalization(&mut self, ui: &Player) {
+        let generation = self.normalization_id.clone();
+        let id = generation.fetch_add(1, Ordering::Relaxed) + 1;
+        let path = self.path.clone();
+        let weak = ui.as_weak();
+        let updates = self.updates.clone();
+        let track = self.track;
+        self.workers.retain(|t| !t.is_finished());
+        self.workers.push(thread::spawn(move || {
+            let cancelled = || generation.load(Ordering::Relaxed) != id;
+            if let Some(gain) = audio::normalize::analyze(&path, cancelled)
+                && !cancelled()
+            {
+                notify(&weak, &updates, Update::Normalized(track, id, gain));
+            }
+        }));
+    }
+
     fn open(&mut self, ui: &Player, path: PathBuf, origin: &'static str) {
         self.cancel_loop_wait();
         self.opened = Instant::now();
         self.audio_started = false;
+        self.output_ready = false;
+        self.normalization_id.fetch_add(1, Ordering::Relaxed);
         self.device_fallback = false;
         self.audio = None;
         self.clear_wave(ui);
@@ -993,12 +1052,18 @@ impl App {
         let id = self.track;
         let updates = self.updates.clone();
         let gain = volume(ui);
+        let normalize = self.prefs.normalize;
         let speed = self.speed as f64 / 100.;
         let device = self.preferred_device.clone();
         self.ensure_device_watcher(ui);
         let weak = ui.as_weak();
         self.workers.push(thread::spawn(move || {
-            audio::play(&path, rx, gain, speed, &device, |msg| {
+            let cached = if normalize {
+                audio::normalize::cached(&path)
+            } else {
+                None
+            };
+            audio::play(&path, rx, gain, speed, &device, cached, |msg| {
                 notify(&weak, &updates, Update::Player(id, msg, Instant::now()))
             });
         }));
@@ -1119,7 +1184,15 @@ impl App {
                         }
                     }
                 }
-                Event::OutputReady => self.mark("output_ready", when),
+                Event::OutputReady(cached) => {
+                    self.mark("output_ready", when);
+                    self.output_ready = true;
+                    if !self.prefs.normalize && cached {
+                        self.send(Command::Normalize(1.));
+                    } else if self.prefs.normalize && !cached {
+                        self.start_normalization(ui);
+                    }
+                }
                 Event::Progress {
                     serial,
                     frame,
@@ -1157,6 +1230,8 @@ impl App {
                 Event::Error(text) => {
                     self.cancel_loop_wait();
                     self.mark("playback_error", when);
+                    self.output_ready = false;
+                    self.normalization_id.fetch_add(1, Ordering::Relaxed);
                     ui.set_ready(false);
                     ui.set_playing(false);
                     self.state.playing = false;
@@ -1227,6 +1302,13 @@ impl App {
             Update::WaveError(id) if id == self.wave_id => {
                 self.mark("wave_error", Instant::now());
                 ui.set_wave_status(self.i18n.tr("status.wave_error").into())
+            }
+            Update::Normalized(track, id, gain)
+                if track == self.track
+                    && self.prefs.normalize
+                    && id == self.normalization_id.load(Ordering::Relaxed) =>
+            {
+                self.send(Command::Normalize(gain));
             }
             Update::SystemDeviceChanged if self.audio.is_some() => {
                 self.send(Command::SystemDeviceChanged);
@@ -1611,7 +1693,7 @@ impl App {
     }
 
     fn apply_window_level(&self, ui: &Player) {
-        let level = if self.always_on_top {
+        let level = if self.prefs.always_on_top {
             WindowLevel::AlwaysOnTop
         } else {
             WindowLevel::Normal
@@ -1620,6 +1702,7 @@ impl App {
             window.set_window_level(level);
         });
         if let Some(settings) = &self.settings_win {
+            settings.set_stay_on_top(self.prefs.always_on_top);
             settings.window().with_winit_window(|window| {
                 window.set_window_level(level);
             });
@@ -1627,8 +1710,8 @@ impl App {
     }
 
     fn toggle_always_on_top(&mut self, ui: &Player) {
-        self.always_on_top = !self.always_on_top;
-        ui.set_stay_on_top(self.always_on_top);
+        self.prefs.always_on_top = !self.prefs.always_on_top;
+        ui.set_stay_on_top(self.prefs.always_on_top);
         self.apply_window_level(ui);
     }
 
@@ -1713,6 +1796,14 @@ fn open_settings(state: &Rc<RefCell<App>>, ui: &Player) {
         .settings_win
         .as_ref()
         .map(ComponentHandle::clone_strong);
+    if let Some(win) = &existing
+        && win.window().is_visible()
+    {
+        win.window().set_minimized(false);
+        win.window()
+            .with_winit_window(|window| window.focus_window());
+        return;
+    }
     let (win, created) = match existing {
         Some(win) => (win, false),
         None => {
@@ -1961,17 +2052,21 @@ fn open_settings(state: &Rc<RefCell<App>>, ui: &Player) {
     win.set_cache_clear_status("".into());
     win.set_tools_status("".into());
     win.set_dirty(false);
-    let _ = win.show();
-    let level = if state.borrow().always_on_top {
-        WindowLevel::AlwaysOnTop
-    } else {
-        WindowLevel::Normal
-    };
-    win.window().with_winit_window(|window| {
+    win.set_stay_on_top(state.borrow().prefs.always_on_top);
+    // Slint can defer creation past show(). Attach the owner to the actual HWND.
+    let main = ui.as_weak();
+    let _ = slint::spawn_local(async move {
+        let Ok(window) = win.window().winit_window().await else {
+            return;
+        };
+        let Some(ui) = main.upgrade() else { return };
         if created {
-            crate::taskbar::install_dpi_fix(window);
+            crate::taskbar::install_dpi_fix(&window);
         }
-        window.set_window_level(level);
+        ui.window()
+            .with_winit_window(|owner| crate::taskbar::own_settings_window(owner, &window));
+        let _ = win.show();
+        window.focus_window();
     });
 }
 
@@ -2005,6 +2100,8 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
     } else {
         Repeat::Off
     };
+    ui.set_stay_on_top(initial.always_on_top);
+    ui.set_normalize(initial.normalize);
     ui.set_volume(init_volume);
     ui.set_muted(init_muted);
     ui.set_speed_label(format!("{:.2}x", init_speed as f64 / 100.).into());
@@ -2039,7 +2136,8 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
         recent: None,
         cache_epoch: Arc::new(AtomicU64::new(0)),
         expanded_height: None,
-        always_on_top: false,
+        normalization_id: Arc::new(AtomicU64::new(0)),
+        output_ready: false,
         size_locked: false,
         os_light: false,
         i18n,
@@ -2322,6 +2420,7 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
                     ui.set_is_maximized(window.is_maximized());
                 });
             }
+            "normalize" => state.borrow_mut().set_normalize(&ui, !ui.get_normalize()),
             "always-on-top" => state.borrow_mut().toggle_always_on_top(&ui),
             "size-locked" => state.borrow_mut().toggle_size_locked(&ui),
             "theme-light" => state.borrow_mut().set_theme_mode(&ui, ThemeMode::Light),
@@ -2418,7 +2517,7 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
                 app_ref.prefs.minimap_visible,
                 app_ref.prefs.minimap_height,
             );
-            if (target_h - 230.).abs() > 0.5 {
+            if (target_h - 214.).abs() > 0.5 {
                 window.set_min_inner_size(Some(LogicalSize::new(MIN_WIDTH, target_h)));
                 let scale = window.scale_factor();
                 let size = window.inner_size().to_logical::<f64>(scale);
@@ -2484,6 +2583,7 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
     let mut app = app.borrow_mut();
     app.settings_win = None;
     app.device_watcher = None;
+    app.normalization_id.fetch_add(1, Ordering::Relaxed);
     app.audio = None;
     app.wave = None;
     for worker in app.workers.drain(..) {
@@ -2523,27 +2623,37 @@ mod tests {
     }
 
     #[test]
+    fn changing_minimap_preserves_only_user_added_height() {
+        assert_eq!(resized_minimap_height(214., 214., 196.), 196.);
+        assert_eq!(resized_minimap_height(214.3, 214., 206.), 206.);
+        assert_eq!(resized_minimap_height(196., 196., 214.), 214.);
+        assert_eq!(resized_minimap_height(400., 214., 196.), 400.);
+    }
+
+    #[test]
     fn compact_toggle_shrinks_and_restores_expanded_height() {
         let mut saved = None;
-        assert_eq!(toggle_window_height(false, 230., 230., &mut saved), 160.);
-        assert_eq!(saved, Some(230.));
-        assert_eq!(toggle_window_height(true, 160., 230., &mut saved), 230.);
+        assert_eq!(toggle_window_height(false, 214., 214., &mut saved), 160.);
+        assert_eq!(saved, Some(214.));
+        assert_eq!(toggle_window_height(true, 160., 214., &mut saved), 214.);
 
-        assert_eq!(toggle_window_height(false, 400., 230., &mut saved), 160.);
+        assert_eq!(toggle_window_height(false, 400., 214., &mut saved), 160.);
         assert_eq!(saved, Some(400.));
-        assert_eq!(toggle_window_height(true, 160., 230., &mut saved), 400.);
+        assert_eq!(toggle_window_height(true, 160., 214., &mut saved), 400.);
 
         // Started in compact mode without a prior expanded height.
         let mut cold = None;
-        assert_eq!(toggle_window_height(true, 160., 230., &mut cold), 230.);
+        assert_eq!(toggle_window_height(true, 160., 214., &mut cold), 214.);
 
         // Keep user-enlarged height if expanded beyond saved height while hidden.
-        let mut stretched = Some(230.);
-        assert_eq!(toggle_window_height(true, 260., 230., &mut stretched), 260.);
+        let mut stretched = Some(214.);
+        assert_eq!(toggle_window_height(true, 260., 214., &mut stretched), 260.);
 
+        assert_eq!(base_window_height(true, true, 16), 214.);
+        assert_eq!(base_window_height(true, true, 8), 206.);
         // Larger minimap height raises the minimum expanded height.
-        assert_eq!(base_window_height(true, true, 48), 262.);
-        assert_eq!(base_window_height(true, false, 16), 212.);
+        assert_eq!(base_window_height(true, true, 48), 246.);
+        assert_eq!(base_window_height(true, false, 16), 196.);
         assert_eq!(base_window_height(false, true, 48), 160.);
     }
 
