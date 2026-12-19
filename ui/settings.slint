@@ -257,7 +257,7 @@ export component SettingsWindow inherits Window {
         }
     }
 
-    changed category => { root.cancel-hotkey-capture(); }
+    changed category => { root.cancel-hotkey-capture(); root.color-picker-open = false; }
     changed hotkeys => { root.cancel-hotkey-capture(); }
 
     title: I18n.settings-window-title;
@@ -290,9 +290,27 @@ export component SettingsWindow inherits Window {
     in property <[color]> preview-palette;
     in property <bool> low-contrast;
     in-out property <int> color-group: 0;
+    in-out property <bool> color-picker-open: false;
+    in-out property <int> color-picker-index: -1;
+    in-out property <string> color-picker-label;
+    in-out property <bool> color-picker-has-alpha: false;
+    in-out property <float> color-picker-h: 0;
+    in-out property <float> color-picker-s: 1;
+    in-out property <float> color-picker-v: 1;
+    in-out property <float> color-picker-a: 1;
+    in-out property <color> color-picker-original: #000000;
+    in-out property <color> color-picker-current: #000000;
+    in-out property <color> color-picker-opaque: #000000;
+    in-out property <string> color-picker-hex;
+    in-out property <bool> color-picker-hex-valid: true;
+    in-out property <image> color-picker-sv-image;
+    in-out property <image> color-picker-hue-image;
     callback filter-fonts(string);
     callback edit-color(int, string);
     callback pick-color(int);
+    callback color-picker-hsva(float, float, float, float);
+    callback color-picker-edit-hex(string);
+    callback color-picker-confirm();
     callback reset-color(int);
     callback color-base(bool);
     callback select-custom();
@@ -718,12 +736,13 @@ export component SettingsWindow inherits Window {
             }
         }
 
-        // Category 1: Audio & Playback
+        // Category 1: Colors
         if root.category == 1: Rectangle {
             clip: true;
             color-flick := Flickable {
+                interactive: false;
                 width: parent.width - 12px; height: parent.height;
-                content-height: 222px + root.color-group-counts[root.color-group] * 34px;
+                content-height: 230px + root.color-group-counts[root.color-group] * 34px;
                 Rectangle {
                     x: 16px; y: 8px; width: parent.width - 32px; height: 64px;
                     background: root.preview-palette[0];
@@ -765,33 +784,43 @@ export component SettingsWindow inherits Window {
                 }
                 for label[i] in I18n.color-groups: Rectangle {
                     property <bool> selected: root.color-group == i;
-                    width: (parent.width - 32px) / (i < 4 ? 4 : 3);
-                    x: 16px + (i < 4 ? i : i - 4) * self.width;
-                    y: i < 4 ? 145px : 173px;
+                    width: (parent.width - 32px - (i < 4 ? 12px : 8px)) / (i < 4 ? 4 : 3);
+                    x: 16px + (i < 4 ? i : i - 4) * (self.width + 4px);
+                    y: i < 4 ? 144px : 176px;
                     height: 28px;
+                    border-radius: 3px;
+                    border-width: 1px;
+                    border-color: self.selected ? Theme.accent-border : Theme.btn-border;
                     accessible-role: button;
                     accessible-label: label;
-                    background: self.selected ? Theme.sidebar-active-bg : tab.has-hover ? Theme.sidebar-hover-bg : transparent;
+                    background: self.selected ? Theme.sidebar-active-bg : tab.has-hover ? Theme.segment-hover-bg : Theme.segment-bg;
                     Text {
+                        x: 6px; width: parent.width - 12px; height: parent.height;
                         text: label;
                         color: Theme.text-primary;
                         font-size: 12px * Theme.font-scale;
+                        font-weight: root.color-group == i ? 600 : 400;
                         horizontal-alignment: center;
                         vertical-alignment: center;
                         overflow: elide;
                     }
                     if self.selected: Rectangle {
-                        y: parent.height - 2px; height: 2px;
-                        background: Theme.text-primary;
+                        x: 1px; y: parent.height - 3px;
+                        width: parent.width - 2px; height: 2px;
+                        background: Theme.accent-border;
                     }
                     tab := TouchArea {
                         mouse-cursor: pointer;
                         clicked => { root.color-group = i; color-flick.content-y = 0px; }
                     }
                 }
+                Rectangle {
+                    x: 16px; y: 210px; width: parent.width - 32px; height: 1px;
+                    background: Theme.section-divider;
+                }
                 for entry[i] in root.color-rows: Rectangle {
                     visible: entry.group == root.color-group;
-                    x: 16px; y: 210px + entry.row * 34px;
+                    x: 16px; y: 218px + entry.row * 34px;
                     width: parent.width - 34px; height: 30px;
                     FormLabel { x: 0px; width: parent.width - 216px; height: parent.height; text: entry.label; }
                     swatch := Rectangle {
@@ -1301,6 +1330,217 @@ export component SettingsWindow inherits Window {
                 viewport-height: dev-flick.height;
                 content-height: dev-flick.content-height;
                 content-y <=> dev-flick.content-y;
+            }
+        }
+    }
+
+    // Built-in theme-aware color picker modal
+    if root.color-picker-open: Rectangle {
+        x: 1px; y: 29px; width: parent.width - 2px; height: parent.height - 30px;
+        background: Theme.modal-scrim;
+        TouchArea { clicked => { root.color-picker-open = false; } }
+        Rectangle {
+            width: 312px;
+            height: root.color-picker-has-alpha ? 328px : 296px;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: Theme.modal-bg;
+            border-width: 1px;
+            border-color: Theme.modal-border;
+            border-radius: 6px;
+            TouchArea {}
+
+            Text {
+                x: 16px; y: 12px; width: parent.width - 32px; height: 20px;
+                text: root.color-picker-label;
+                color: Theme.text-primary;
+                font-size: 13px * Theme.font-scale;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            // Saturation / Value 2D plane
+            Rectangle {
+                x: 16px; y: 40px; width: 280px; height: 148px;
+                border-width: 1px; border-color: Theme.input-border;
+                clip: true;
+                Image {
+                    x: 0px; y: 0px; width: parent.width; height: parent.height;
+                    source: root.color-picker-sv-image;
+                    image-fit: fill;
+                }
+                Rectangle {
+                    x: clamp(root.color-picker-s, 0, 1) * parent.width - 6px;
+                    y: (1 - clamp(root.color-picker-v, 0, 1)) * parent.height - 6px;
+                    width: 12px; height: 12px;
+                    border-radius: 6px;
+                    border-width: 2px; border-color: #ffffff;
+                    Rectangle {
+                        x: 1px; y: 1px; width: 10px; height: 10px;
+                        border-radius: 5px;
+                        border-width: 1px; border-color: #000000;
+                    }
+                }
+                TouchArea {
+                    mouse-cursor: crosshair;
+                    pointer-event(e) => {
+                        if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                            root.color-picker-hsva(
+                                root.color-picker-h,
+                                clamp(self.mouse-x / self.width, 0, 1),
+                                1 - clamp(self.mouse-y / self.height, 0, 1),
+                                root.color-picker-a,
+                            );
+                        }
+                    }
+                    moved => {
+                        if (self.pressed) {
+                            root.color-picker-hsva(
+                                root.color-picker-h,
+                                clamp(self.mouse-x / self.width, 0, 1),
+                                1 - clamp(self.mouse-y / self.height, 0, 1),
+                                root.color-picker-a,
+                            );
+                        }
+                    }
+                }
+            }
+
+            // Hue slider
+            Rectangle {
+                x: 16px; y: 198px; width: 280px; height: 16px;
+                border-width: 1px; border-color: Theme.input-border;
+                border-radius: 2px; clip: true;
+                Image {
+                    x: 0px; y: 0px; width: parent.width; height: parent.height;
+                    source: root.color-picker-hue-image;
+                    image-fit: fill;
+                }
+                Rectangle {
+                    x: clamp(root.color-picker-h, 0, 1) * (parent.width - 6px);
+                    y: 0px; width: 6px; height: parent.height;
+                    border-width: 1.5px; border-color: #ffffff;
+                    background: #00000048;
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    pointer-event(e) => {
+                        if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                            root.color-picker-hsva(
+                                clamp(self.mouse-x / self.width, 0, 1),
+                                root.color-picker-s,
+                                root.color-picker-v,
+                                root.color-picker-a,
+                            );
+                        }
+                    }
+                    moved => {
+                        if (self.pressed) {
+                            root.color-picker-hsva(
+                                clamp(self.mouse-x / self.width, 0, 1),
+                                root.color-picker-s,
+                                root.color-picker-v,
+                                root.color-picker-a,
+                            );
+                        }
+                    }
+                }
+            }
+
+            // Alpha slider (only for colors supporting transparency)
+            if root.color-picker-has-alpha: Rectangle {
+                x: 16px; y: 224px; width: 280px; height: 16px;
+                background: #808080;
+                border-width: 1px; border-color: Theme.input-border;
+                border-radius: 2px; clip: true;
+                Rectangle {
+                    x: 0px; y: 0px; width: parent.width; height: parent.height;
+                    background: @linear-gradient(90deg, transparent 0%, root.color-picker-opaque 100%);
+                }
+                Rectangle {
+                    x: clamp(root.color-picker-a, 0, 1) * (parent.width - 6px);
+                    y: 0px; width: 6px; height: parent.height;
+                    border-width: 1.5px; border-color: #ffffff;
+                    background: #00000048;
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    pointer-event(e) => {
+                        if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                            root.color-picker-hsva(
+                                root.color-picker-h,
+                                root.color-picker-s,
+                                root.color-picker-v,
+                                clamp(self.mouse-x / self.width, 0, 1),
+                            );
+                        }
+                    }
+                    moved => {
+                        if (self.pressed) {
+                            root.color-picker-hsva(
+                                root.color-picker-h,
+                                root.color-picker-s,
+                                root.color-picker-v,
+                                clamp(self.mouse-x / self.width, 0, 1),
+                            );
+                        }
+                    }
+                }
+            }
+
+            // Before / After swatches + HEX input
+            Rectangle {
+                x: 16px; y: root.color-picker-has-alpha ? 250px : 224px;
+                width: 280px; height: 28px;
+                Rectangle {
+                    x: 0px; y: 1px; width: 64px; height: 26px;
+                    background: #808080;
+                    border-width: 1px; border-color: Theme.input-border;
+                    clip: true;
+                    Rectangle { x: 0px; y: 0px; width: 32px; height: parent.height; background: root.color-picker-original; }
+                    Rectangle { x: 32px; y: 0px; width: 32px; height: parent.height; background: root.color-picker-current; }
+                }
+                Text {
+                    x: 72px; y: 0px; width: 32px; height: parent.height;
+                    text: "HEX";
+                    color: Theme.text-secondary;
+                    font-size: 12px * Theme.font-scale;
+                    vertical-alignment: center;
+                }
+                if !root.color-picker-hex-valid: Rectangle {
+                    x: 106px; y: 0px; width: 112px; height: 28px;
+                    border-width: 1px; border-color: #d23939;
+                    border-radius: 3px;
+                }
+                SettingsInputBox {
+                    x: 108px; y: 0px; width: 108px;
+                    text: root.color-picker-hex;
+                    changed => { root.color-picker-edit-hex(self.text); }
+                    accepted => { if (root.color-picker-hex-valid) { root.color-picker-confirm(); } }
+                }
+                if root.color-picker-has-alpha: Text {
+                    x: 222px; y: 0px; width: 58px; height: parent.height;
+                    text: "\{Math.round(root.color-picker-a * 100)}%";
+                    color: Theme.text-secondary;
+                    font-size: 12px * Theme.font-scale;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                }
+            }
+
+            // Modal footer buttons
+            ActionButton {
+                x: parent.width - 176px; y: parent.height - 40px; width: 76px;
+                caption: I18n.settings-cancel;
+                hit => { root.color-picker-open = false; }
+            }
+            ActionButton {
+                x: parent.width - 92px; y: parent.height - 40px; width: 76px;
+                caption: I18n.settings-ok;
+                primary: true;
+                active: root.color-picker-hex-valid;
+                hit => { root.color-picker-confirm(); }
             }
         }
     }

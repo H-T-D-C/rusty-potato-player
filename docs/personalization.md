@@ -79,4 +79,4 @@ loop_fill = "#FFD16630"    # RRGGBBAA
 
 Windows の確認用コピーで、日本語表示でのフォント検索と選択、背景色の16進入力とプレビュー、カスタムの保存と再起動後の復元を確認した。自動試験では、配色の個別フォールバック、設定の差分保存と初期化、同じ明暗基準で色だけ変えたときの波形とミニマップの再描画を確認した。DPI 150／200% や幅500での表示確認は別途行う。
 
-各段階で `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test` を実施する。採用した仕様を [画面仕様](ui.md)・[設定資料](settings.md)・[内部設計](architecture.md)・README に反映する。フォント列挙と色選択は既存の windows クレートの機能を利用した。
+各段階で `cargo fmt --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test` を実施する。採用した仕様を [画面仕様](ui.md)・[設定資料](settings.md)・[内部設計](architecture.md)・README に反映する。フォント列挙は既存の windows クレートの機能を利用し、色選択はテーマ追従・不透明度対応の Slint 内蔵カラーピッカーで実装した。

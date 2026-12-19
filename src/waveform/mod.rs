@@ -167,11 +167,32 @@ impl View {
         self.set_bounds(start, end, min_span);
     }
 
-    pub fn follow(&mut self, position: f64) {
-        if position < self.start || position >= self.start + self.span {
-            let pages = ((position - self.start) / self.span).floor();
-            self.start = (self.start + pages * self.span).clamp(0., 1. - self.span);
+    pub fn contains(&self, position: f64) -> bool {
+        if position < self.start {
+            return false;
         }
+        position < self.start + self.span
+            || (position <= 1. && self.start + self.span >= 1. - f64::EPSILON)
+    }
+
+    pub fn follow(&mut self, position: f64) {
+        let position = position.clamp(0., 1.);
+        if self.span <= 0. || self.contains(position) {
+            return;
+        }
+        let max_start = (1. - self.span).max(0.);
+        let pages = ((position - self.start) / self.span).floor();
+        let mut start = (self.start + pages * self.span).clamp(0., max_start);
+        // Guard against floating-point rounding leaving `position` outside the new page.
+        if position < start {
+            start = position.clamp(0., max_start);
+        } else if position >= start + self.span && start < max_start {
+            start = (start + self.span).min(max_start);
+            if position < start {
+                start = position.clamp(0., max_start);
+            }
+        }
+        self.start = start;
     }
 }
 
@@ -676,6 +697,57 @@ mod tests {
                 "zoom_at case total={total} w={w} pos={pos} x{factor}: got [{actual_s}, {actual_e}], expected [{exp_s}, {exp_e}]"
             );
             assert!(v.start >= 0.0 && v.start + v.span <= 1.0 + 1e-12);
+        }
+    }
+
+    #[test]
+    fn deep_zoom_continuous_follow_never_detaches() {
+        let rate = 48_000u64;
+        let total_seconds = 3600.0;
+        let total_frames = (total_seconds * rate as f64) as u64;
+        let mut view = View {
+            start: 0.75,
+            span: 0.05 / total_seconds,
+            ..Default::default()
+        };
+        let mut prev_frame = (0.75 * total_frames as f64) as u64;
+        let step_frames = rate / 100; // 10 ms progress ticks
+        let mut page_turns = 0usize;
+        for _ in 0..1500 {
+            let prev = prev_frame as f64 / total_frames as f64;
+            assert!(
+                view.contains(prev),
+                "follow detached at frame {prev_frame} (prev={prev}, start={}, span={})",
+                view.start,
+                view.span
+            );
+            let next_frame = (prev_frame + step_frames).min(total_frames - 1);
+            let next = next_frame as f64 / total_frames as f64;
+            let before = view.start;
+            view.follow(next);
+            if view.start != before {
+                page_turns += 1;
+            }
+            assert!(
+                view.contains(next),
+                "new page excluded position at frame {next_frame} (next={next}, start={}, span={})",
+                view.start,
+                view.span
+            );
+            prev_frame = next_frame;
+        }
+        assert!(page_turns >= 250);
+
+        // Exact right-edge hits across arbitrary tiny spans must always keep the playhead in view.
+        for i in 1..200 {
+            let mut v = View {
+                start: 0.5 + i as f64 * 0.0017,
+                span: 1.0 / (36_000.0 + i as f64 * 13.0),
+                ..Default::default()
+            };
+            let edge = v.start + v.span;
+            v.follow(edge);
+            assert!(v.contains(edge), "edge {edge} missed at iteration {i}");
         }
     }
 

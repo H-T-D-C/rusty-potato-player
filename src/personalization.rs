@@ -1,16 +1,9 @@
 use crate::{ColorRow, SettingsWindow};
-use slint::{
-    ComponentHandle, Model, ModelRc, VecModel,
-    winit_030::{
-        WinitWindowAccessor,
-        winit::raw_window_handle::{HasWindowHandle, RawWindowHandle},
-    },
-};
+use slint::{ComponentHandle, Image, Model, ModelRc, Rgb8Pixel, SharedPixelBuffer, VecModel};
 use std::collections::{BTreeMap, BTreeSet};
 use windows::Win32::{
-    Foundation::{COLORREF, HWND, LPARAM},
+    Foundation::LPARAM,
     Graphics::Gdi::{EnumFontFamiliesExW, GetDC, LOGFONTW, ReleaseDC, TEXTMETRICW},
-    UI::Controls::Dialogs::{CC_FULLOPEN, CC_RGBINIT, CHOOSECOLORW, ChooseColorW},
 };
 
 pub const DEFAULT_FONT: &str = "Yu Gothic UI";
@@ -251,36 +244,113 @@ pub fn bind_color_form(win: &SettingsWindow) {
     });
     let weak = win.as_weak();
     win.on_pick_color(move |i| {
-        // Finish dispatching the mouse release before Windows starts its modal loop.
-        let weak = weak.clone();
-        slint::Timer::single_shot(std::time::Duration::ZERO, move || {
-            let (Some(win), Ok(i)) = (weak.upgrade(), usize::try_from(i)) else {
-                return;
-            };
-            if !win.window().is_visible() {
-                return;
-            }
-            let Some(spec) = COLORS.get(i) else { return };
-            let current = win
-                .get_color_rows()
-                .row_data(i)
-                .and_then(|row| spec.parse(row.value.as_str()))
-                .unwrap_or_else(|| spec.base(win.get_color_base_light()));
-            let owner = win
-                .window()
-                .with_winit_window(|native| {
-                    let handle = native.window_handle().ok()?;
-                    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
-                        return None;
-                    };
-                    Some(HWND(handle.hwnd.get() as _))
-                })
-                .flatten();
-            if let Some(value) = owner.and_then(|owner| choose_rgb(owner, current)) {
-                edit_color(&win, i, &spec.format(value));
-            }
-        });
+        if let (Some(win), Ok(i)) = (weak.upgrade(), usize::try_from(i)) {
+            open_color_picker(&win, i);
+        }
     });
+    let weak = win.as_weak();
+    win.on_color_picker_hsva(move |h, s, v, a| {
+        let Some(win) = weak.upgrade() else { return };
+        let Ok(i) = usize::try_from(win.get_color_picker_index()) else {
+            return;
+        };
+        let Some(spec) = COLORS.get(i) else { return };
+        let h = h.clamp(0., 1.);
+        let s = s.clamp(0., 1.);
+        let v = v.clamp(0., 1.);
+        let a = if spec.alpha { a.clamp(0., 1.) } else { 1. };
+        if (h - win.get_color_picker_h()).abs() > 1e-4 {
+            win.set_color_picker_sv_image(sv_plane_image(h));
+        }
+        let (r, g, b) = hsv_to_rgb(h, s, v);
+        let alpha = (a * 255.).round() as u8;
+        let rgba = u32::from_be_bytes([r, g, b, alpha]);
+        win.set_color_picker_h(h);
+        win.set_color_picker_s(s);
+        win.set_color_picker_v(v);
+        win.set_color_picker_a(a);
+        win.set_color_picker_current(color(rgba));
+        win.set_color_picker_opaque(color(rgba | 0xff));
+        win.set_color_picker_hex(spec.format(rgba).into());
+        win.set_color_picker_hex_valid(true);
+    });
+    let weak = win.as_weak();
+    win.on_color_picker_edit_hex(move |text| {
+        let Some(win) = weak.upgrade() else { return };
+        let Ok(i) = usize::try_from(win.get_color_picker_index()) else {
+            return;
+        };
+        let Some(spec) = COLORS.get(i) else { return };
+        win.set_color_picker_hex(text.clone());
+        let Some(rgba) = spec.parse(text.trim()) else {
+            win.set_color_picker_hex_valid(false);
+            return;
+        };
+        let [r, g, b, alpha] = rgba.to_be_bytes();
+        let (h, s, v) = rgb_to_hsv(r, g, b);
+        let a = if spec.alpha {
+            f32::from(alpha) / 255.
+        } else {
+            1.
+        };
+        if (h - win.get_color_picker_h()).abs() > 1e-4 {
+            win.set_color_picker_sv_image(sv_plane_image(h));
+        }
+        win.set_color_picker_h(h);
+        win.set_color_picker_s(s);
+        win.set_color_picker_v(v);
+        win.set_color_picker_a(a);
+        win.set_color_picker_current(color(rgba));
+        win.set_color_picker_opaque(color(rgba | 0xff));
+        win.set_color_picker_hex_valid(true);
+    });
+    let weak = win.as_weak();
+    win.on_color_picker_confirm(move || {
+        let Some(win) = weak.upgrade() else { return };
+        let Ok(i) = usize::try_from(win.get_color_picker_index()) else {
+            return;
+        };
+        let Some(spec) = COLORS.get(i) else { return };
+        let hex = win.get_color_picker_hex();
+        if let Some(rgba) = spec.parse(hex.trim()) {
+            edit_color(&win, i, &spec.format(rgba));
+            win.set_color_picker_open(false);
+        }
+    });
+}
+
+fn open_color_picker(win: &SettingsWindow, i: usize) {
+    let Some(spec) = COLORS.get(i) else { return };
+    let row = win.get_color_rows().row_data(i);
+    let current = row
+        .as_ref()
+        .and_then(|row| spec.parse(row.value.as_str()))
+        .unwrap_or_else(|| spec.base(win.get_color_base_light()));
+    let label = row
+        .map(|row| row.label)
+        .unwrap_or_else(|| spec.key.replace('_', " ").into());
+    let [r, g, b, alpha] = current.to_be_bytes();
+    let (h, s, v) = rgb_to_hsv(r, g, b);
+    let a = if spec.alpha {
+        f32::from(alpha) / 255.
+    } else {
+        1.
+    };
+    win.set_color_picker_index(i as i32);
+    win.set_color_picker_label(label);
+    win.set_color_picker_has_alpha(spec.alpha);
+    win.set_color_picker_h(h);
+    win.set_color_picker_s(s);
+    win.set_color_picker_v(v);
+    win.set_color_picker_a(a);
+    win.set_color_picker_original(color(current));
+    win.set_color_picker_current(color(current));
+    win.set_color_picker_opaque(color(current | 0xff));
+    win.set_color_picker_hex(spec.format(current).into());
+    win.set_color_picker_hex_valid(true);
+    win.set_color_picker_hue_image(hue_bar_image());
+    win.set_color_picker_sv_image(sv_plane_image(h));
+    win.set_color_picker_open(true);
 }
 
 // Keep the saved choice visible even when filtered out or unavailable on this PC.
@@ -337,32 +407,111 @@ pub fn installed_fonts() -> BTreeSet<String> {
     fonts
 }
 
-pub fn choose_rgb(owner: HWND, rgba: u32) -> Option<u32> {
-    let [r, g, b, a] = rgba.to_be_bytes();
-    let mut swatches = [COLORREF(0); 16];
-    let mut dialog = CHOOSECOLORW {
-        lStructSize: std::mem::size_of::<CHOOSECOLORW>() as u32,
-        hwndOwner: owner,
-        rgbResult: COLORREF(u32::from_le_bytes([r, g, b, 0])),
-        lpCustColors: swatches.as_mut_ptr(),
-        Flags: CC_RGBINIT | CC_FULLOPEN,
-        ..Default::default()
-    };
-    // The owner and the swatch buffer remain valid for the synchronous dialog.
-    if unsafe { ChooseColorW(&mut dialog) }.as_bool() {
-        let [r, g, b, _] = dialog.rgbResult.0.to_le_bytes();
-        Some(u32::from_be_bytes([r, g, b, a]))
+pub fn rgb_to_hsv(r: u8, g: u8, b: u8) -> (f32, f32, f32) {
+    let rf = f32::from(r) / 255.;
+    let gf = f32::from(g) / 255.;
+    let bf = f32::from(b) / 255.;
+    let max = rf.max(gf).max(bf);
+    let min = rf.min(gf).min(bf);
+    let delta = max - min;
+    let h = if delta == 0. {
+        0.
+    } else if max == rf {
+        ((gf - bf) / delta).rem_euclid(6.) / 6.
+    } else if max == gf {
+        ((bf - rf) / delta + 2.) / 6.
     } else {
-        None
-    }
+        ((rf - gf) / delta + 4.) / 6.
+    };
+    let s = if max == 0. { 0. } else { delta / max };
+    (h.clamp(0., 1.), s.clamp(0., 1.), max.clamp(0., 1.))
 }
 
-#[test]
-fn restore_font_after_rebuilding_options() {
-    let mut names = vec!["Default".into(), "Arial".into(), "Verdana".into()];
-    assert_eq!(font_index(&mut names, "verdana".into()), 2);
-    names.truncate(2);
-    assert_eq!(font_index(&mut names, "Verdana".into()), 1);
-    assert_eq!(names[1], "Verdana");
-    assert_eq!(font_index(&mut names, "".into()), 0);
+pub fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (u8, u8, u8) {
+    let h = h.clamp(0., 1.);
+    let s = s.clamp(0., 1.);
+    let v = v.clamp(0., 1.);
+    let sector = (h * 6.).floor();
+    let f = h * 6. - sector;
+    let p = v * (1. - s);
+    let q = v * (1. - f * s);
+    let t = v * (1. - (1. - f) * s);
+    let (rf, gf, bf) = match (sector as i32).rem_euclid(6) {
+        0 => (v, t, p),
+        1 => (q, v, p),
+        2 => (p, v, t),
+        3 => (p, q, v),
+        4 => (t, p, v),
+        _ => (v, p, q),
+    };
+    (
+        (rf * 255.).round() as u8,
+        (gf * 255.).round() as u8,
+        (bf * 255.).round() as u8,
+    )
+}
+
+fn hue_bar_image() -> Image {
+    const W: u32 = 180;
+    let mut buf = SharedPixelBuffer::<Rgb8Pixel>::new(W, 1);
+    for (x, pixel) in buf.make_mut_slice().iter_mut().enumerate() {
+        let (r, g, b) = hsv_to_rgb(x as f32 / (W - 1) as f32, 1., 1.);
+        *pixel = Rgb8Pixel::new(r, g, b);
+    }
+    Image::from_rgb8(buf)
+}
+
+fn sv_plane_image(hue: f32) -> Image {
+    const W: u32 = 140;
+    const H: u32 = 96;
+    let mut buf = SharedPixelBuffer::<Rgb8Pixel>::new(W, H);
+    let pixels = buf.make_mut_slice();
+    for y in 0..H {
+        let v = 1. - y as f32 / (H - 1) as f32;
+        let row = (y * W) as usize;
+        for x in 0..W {
+            let s = x as f32 / (W - 1) as f32;
+            let (r, g, b) = hsv_to_rgb(hue, s, v);
+            pixels[row + x as usize] = Rgb8Pixel::new(r, g, b);
+        }
+    }
+    Image::from_rgb8(buf)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn restore_font_after_rebuilding_options() {
+        let mut names = vec!["Default".into(), "Arial".into(), "Verdana".into()];
+        assert_eq!(font_index(&mut names, "verdana".into()), 2);
+        names.truncate(2);
+        assert_eq!(font_index(&mut names, "Verdana".into()), 1);
+        assert_eq!(names[1], "Verdana");
+        assert_eq!(font_index(&mut names, "".into()), 0);
+    }
+
+    #[test]
+    fn rgb_hsv_roundtrip_preserves_colors() {
+        let samples = [
+            (0, 0, 0),
+            (255, 255, 255),
+            (255, 0, 0),
+            (0, 255, 0),
+            (0, 0, 255),
+            (120, 180, 255),
+            (255, 191, 100),
+            (42, 42, 42),
+            (184, 105, 23),
+        ];
+        for (r, g, b) in samples {
+            let (h, s, v) = rgb_to_hsv(r, g, b);
+            let (rr, gg, bb) = hsv_to_rgb(h, s, v);
+            assert!(
+                r.abs_diff(rr) <= 1 && g.abs_diff(gg) <= 1 && b.abs_diff(bb) <= 1,
+                "roundtrip ({r},{g},{b}) -> ({h},{s},{v}) -> ({rr},{gg},{bb})"
+            );
+        }
+    }
 }

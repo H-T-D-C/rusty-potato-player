@@ -685,8 +685,8 @@ export component Player inherits Window {
             {name: I18n.menu-file-recent, shortcut: "", cmd: "noop", checked: false, sep: false, submenu: true, disabled: false},
             {name: I18n.menu-file-open-location, shortcut: "", cmd: "open-location", checked: false, sep: false, submenu: false, disabled: !root.has-file},
             {name: I18n.menu-file-open-terminal, shortcut: "", cmd: "open-terminal", checked: false, sep: false, submenu: false, disabled: !root.has-file},
-            {name: I18n.menu-file-settings, shortcut: "", cmd: "settings", checked: false, sep: false, submenu: false, disabled: false},
-            {name: I18n.menu-file-exit, shortcut: "", cmd: "exit", checked: false, sep: false, submenu: false, disabled: false},
+            {name: I18n.menu-file-settings, shortcut: "", cmd: "settings", checked: false, sep: true, submenu: false, disabled: false},
+            {name: I18n.menu-file-exit, shortcut: "", cmd: "exit", checked: false, sep: true, submenu: false, disabled: false},
         ] :
         menu == 1 ? [
             {name: playing ? I18n.menu-pause : I18n.menu-play, shortcut: root.shortcut-label("play", root.hotkey-labels), cmd: "play", checked: false, sep: false, submenu: false, disabled: false},

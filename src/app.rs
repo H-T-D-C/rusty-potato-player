@@ -1306,14 +1306,16 @@ impl App {
                     frame,
                     ended,
                 } => {
-                    let prev = ui.get_position();
-                    let follow = !ui.get_selecting()
-                        && !ui.get_panning()
-                        && prev >= ui.get_start()
-                        && prev < ui.get_start() + ui.get_span();
+                    let prev_frame = self.state.frame;
                     if !self.state.update(serial, frame, ended) {
                         return;
                     }
+                    let follow = !ui.get_selecting()
+                        && !ui.get_panning()
+                        && self.info.is_some_and(|info| {
+                            info.frames > 0
+                                && self.view.contains(prev_frame as f64 / info.frames as f64)
+                        });
                     if !self.audio_started && frame > 0 && serial == 0 {
                         self.audio_started = true;
                         self.mark("first_output_progress", when);
@@ -2167,6 +2169,7 @@ fn open_settings(state: &Rc<RefCell<App>>, ui: &Player) {
     }
     win.set_lang_popup(false);
     win.set_device_popup(false);
+    win.set_color_picker_open(false);
     win.set_error_text("".into());
     win.set_cache_clear_status("".into());
     win.set_tools_status("".into());
