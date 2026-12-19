@@ -7,7 +7,7 @@ Rusty Potato Player is a lightweight Windows music player in development, built 
 ## ブランチ運用
 
 - 日常の開発は `dev` で行う。変更がひと段落したら、公開用の `master` に取り込む。
-- `master` にはアプリのビルドに必要な最小限のファイルとドキュメント類を含める。エージェント向けの `AGENTS.md` と独立した比較プログラム `docs/reference/rubato-compare/` は `dev` に置く。比較結果の資料は `master` にも含める。
+- `master` にはアプリのビルドに必要な最小限のファイルとドキュメント類を含める。開発専用の `AGENTS.md`、`docs/reference/rubato-compare/`、`docs/reference/screenshot/`、`docs/tweaks-plan.md` は `dev` に置き、`master` には含めない（ローカルメモの `docs/tweaks.md` は `.gitignore` 対象）。比較結果の資料は `master` にも含める。
 - `master` への取り込みは `git merge --no-ff --no-commit dev` で開始し、必要な競合を解消してから開発専用ファイルを除く。コミット前にステージ済みの差分を確認する。`master` の変更を `dev` に取り込む場合は、開発専用ファイルが `dev` に残ることを確認する。
 
 ## 作業の進め方
