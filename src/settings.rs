@@ -8,9 +8,61 @@ use toml_edit::{DocumentMut, Item, Table, Value};
 
 const MAX_CACHE_LIMIT_BYTES: u64 = 1024 * 1024 * 1024 * 1024;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ThemeMode {
+    Light,
+    Dark,
+    System,
+}
+
+impl ThemeMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Light => "light",
+            Self::Dark => "dark",
+            Self::System => "system",
+        }
+    }
+
+    pub fn from_str_value(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "light" => Some(Self::Light),
+            "dark" => Some(Self::Dark),
+            "system" => Some(Self::System),
+            _ => None,
+        }
+    }
+
+    pub fn to_index(self) -> i32 {
+        match self {
+            Self::Light => 0,
+            Self::Dark => 1,
+            Self::System => 2,
+        }
+    }
+
+    pub fn from_index(index: i32) -> Self {
+        match index {
+            0 => Self::Light,
+            1 => Self::Dark,
+            _ => Self::System,
+        }
+    }
+
+    pub fn resolve_light(self, os_is_light: bool) -> bool {
+        match self {
+            Self::Light => true,
+            Self::Dark => false,
+            Self::System => os_is_light,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Settings {
     // [general]
+    pub language: String,
+    pub theme: ThemeMode,
     pub restore_volume: bool,
     pub restore_speed: bool,
     pub restore_loop_track: bool,
@@ -29,6 +81,7 @@ pub struct Settings {
     pub volume_step_key: i32,
     pub volume_step_wheel: i32,
     pub speed_step_percent: i32,
+    pub loop_wait_ms: u32,
     // [waveform]
     pub waves: bool,
     pub range_percent: bool,
@@ -48,6 +101,8 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            language: crate::i18n::SYSTEM_LANGUAGE.into(),
+            theme: ThemeMode::System,
             restore_volume: true,
             restore_speed: true,
             restore_loop_track: true,
@@ -64,6 +119,7 @@ impl Default for Settings {
             volume_step_key: 5,
             volume_step_wheel: 1,
             speed_step_percent: 5,
+            loop_wait_ms: 0,
             waves: true,
             range_percent: false,
             min_view_ms: 1_000,
@@ -98,9 +154,34 @@ impl Settings {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LoadNotice {
+    ReadFailed,
+    SyntaxError { line: usize, col: usize },
+    InvalidKeys(Vec<&'static str>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum FormError {
+    SecondsRange {
+        label_key: &'static str,
+        min_sec: f64,
+        max_sec: f64,
+    },
+    ZoomFactorRange,
+    IntRange {
+        label_key: &'static str,
+        min: i32,
+        max: i32,
+    },
+    CacheLimitNumber,
+    CacheLimitUnit,
+    CacheLimitRange,
+}
+
 pub struct LoadOutcome {
     pub settings: Settings,
-    pub notice: Option<String>,
+    pub notice: Option<LoadNotice>,
     pub syntax_error: bool,
 }
 
@@ -224,11 +305,9 @@ pub fn parse(text: &str) -> LoadOutcome {
             let notice = match err.span() {
                 Some(span) => {
                     let (line, col) = line_col(text, span.start);
-                    format!(
-                        "settings.toml の {line} 行 {col} 列目を確認してください。今回は既定値を使用します"
-                    )
+                    LoadNotice::SyntaxError { line, col }
                 }
-                None => "settings.toml を読み込めません。今回は既定値を使用します".into(),
+                None => LoadNotice::ReadFailed,
             };
             return LoadOutcome {
                 settings: Settings::default(),
@@ -242,6 +321,18 @@ pub fn parse(text: &str) -> LoadOutcome {
     let mut invalid = Vec::new();
 
     // [general]
+    if let Some(item) = section_item(&doc, "general", "language", &mut invalid) {
+        match item.as_str().and_then(crate::i18n::normalize_code) {
+            Some(code) => settings.language = code,
+            None => invalid.push("general.language"),
+        }
+    }
+    if let Some(item) = section_item(&doc, "general", "theme", &mut invalid) {
+        match item.as_str().and_then(ThemeMode::from_str_value) {
+            Some(mode) => settings.theme = mode,
+            None => invalid.push("general.theme"),
+        }
+    }
     read_i32(
         &doc,
         "general",
@@ -380,6 +471,15 @@ pub fn parse(text: &str) -> LoadOutcome {
         &mut settings.speed_step_percent,
         &mut invalid,
     );
+    read_seconds_ms(
+        &doc,
+        "playback",
+        "loop_wait_seconds",
+        "playback.loop_wait_seconds",
+        0.0..=60.0,
+        &mut settings.loop_wait_ms,
+        &mut invalid,
+    );
 
     // [waveform]
     read_bool(
@@ -485,10 +585,7 @@ pub fn parse(text: &str) -> LoadOutcome {
     let notice = if invalid.is_empty() {
         None
     } else {
-        Some(format!(
-            "settings.toml の {} が不正なため既定値を使用します",
-            invalid.join("、")
-        ))
+        Some(LoadNotice::InvalidKeys(invalid))
     };
 
     LoadOutcome {
@@ -502,7 +599,7 @@ pub fn load() -> LoadOutcome {
     let Ok(path) = settings_path() else {
         return LoadOutcome {
             settings: Settings::default(),
-            notice: Some("settings.toml を読み込めません。今回は既定値を使用します".into()),
+            notice: Some(LoadNotice::ReadFailed),
             syntax_error: false,
         };
     };
@@ -519,7 +616,7 @@ fn load_from(path: &Path) -> LoadOutcome {
         },
         Err(_) => LoadOutcome {
             settings: Settings::default(),
-            notice: Some("settings.toml を読み込めません。今回は既定値を使用します".into()),
+            notice: Some(LoadNotice::ReadFailed),
             syntax_error: false,
         },
     }
@@ -586,6 +683,24 @@ fn write_if<T: PartialEq>(
 fn apply_diff(doc: &mut DocumentMut, initial: &Settings, current: &Settings) -> io::Result<bool> {
     let mut changed = false;
     // [general]
+    write_if(
+        doc,
+        "general",
+        "language",
+        &initial.language,
+        &current.language,
+        |v| Value::from(v.as_str()),
+        &mut changed,
+    )?;
+    write_if(
+        doc,
+        "general",
+        "theme",
+        &initial.theme,
+        &current.theme,
+        |&v| Value::from(v.as_str()),
+        &mut changed,
+    )?;
     write_if(
         doc,
         "general",
@@ -732,6 +847,15 @@ fn apply_diff(doc: &mut DocumentMut, initial: &Settings, current: &Settings) -> 
         |&v| Value::from(v as i64),
         &mut changed,
     )?;
+    write_if(
+        doc,
+        "playback",
+        "loop_wait_seconds",
+        &initial.loop_wait_ms,
+        &current.loop_wait_ms,
+        |&v| Value::from(v as f64 / 1000.),
+        &mut changed,
+    )?;
     // [waveform]
     write_if(
         doc,
@@ -869,8 +993,17 @@ pub fn format_seconds(ms: u32) -> String {
     }
 }
 
-pub fn parse_seconds(text: &str, min_sec: f64, max_sec: f64, label: &str) -> Result<u32, String> {
-    let err = || format!("{label}は {min_sec}〜{max_sec} 秒の数値で入力してください");
+pub fn parse_seconds(
+    text: &str,
+    min_sec: f64,
+    max_sec: f64,
+    label_key: &'static str,
+) -> Result<u32, FormError> {
+    let err = || FormError::SecondsRange {
+        label_key,
+        min_sec,
+        max_sec,
+    };
     let v = text.trim().parse::<f64>().map_err(|_| err())?;
     if !v.is_finite() || !(min_sec..=max_sec).contains(&v) {
         return Err(err());
@@ -890,17 +1023,28 @@ pub fn format_zoom_factor(x100: u32) -> String {
     }
 }
 
-pub fn parse_zoom_factor(text: &str) -> Result<u32, String> {
-    let err = || "ズーム倍率は 1.1〜10.0 の数値で入力してください".to_owned();
-    let v = text.trim().parse::<f64>().map_err(|_| err())?;
+pub fn parse_zoom_factor(text: &str) -> Result<u32, FormError> {
+    let v = text
+        .trim()
+        .parse::<f64>()
+        .map_err(|_| FormError::ZoomFactorRange)?;
     if !v.is_finite() || !(1.1..=10.0).contains(&v) {
-        return Err(err());
+        return Err(FormError::ZoomFactorRange);
     }
     Ok((v * 100.).round().clamp(110., 1000.) as u32)
 }
 
-pub fn parse_int_range(text: &str, min: i32, max: i32, label: &str) -> Result<i32, String> {
-    let err = || format!("{label}は {min}〜{max} の整数で入力してください");
+pub fn parse_int_range(
+    text: &str,
+    min: i32,
+    max: i32,
+    label_key: &'static str,
+) -> Result<i32, FormError> {
+    let err = || FormError::IntRange {
+        label_key,
+        min,
+        max,
+    };
     let v = text.trim().parse::<i32>().map_err(|_| err())?;
     if !(min..=max).contains(&v) {
         return Err(err());
@@ -927,20 +1071,20 @@ pub fn split_cache_limit(bytes: u64) -> (String, i32) {
     (format!("{:.1}", bytes as f64 / KIB as f64), 0)
 }
 
-pub fn parse_cache_limit(text: &str, unit: i32) -> Result<u64, String> {
+pub fn parse_cache_limit(text: &str, unit: i32) -> Result<u64, FormError> {
     let v = text
         .trim()
         .parse::<f64>()
-        .map_err(|_| "キャッシュ上限は 0 以上の数値で入力してください".to_owned())?;
+        .map_err(|_| FormError::CacheLimitNumber)?;
     let scale = match unit {
         0 => 1024.0,
         1 => 1024.0 * 1024.0,
         2 => 1024.0 * 1024.0 * 1024.0,
-        _ => return Err("キャッシュ上限の単位が不正です".to_owned()),
+        _ => return Err(FormError::CacheLimitUnit),
     };
     let bytes = v * scale;
     if !v.is_finite() || v < 0.0 || !bytes.is_finite() || bytes > MAX_CACHE_LIMIT_BYTES as f64 {
-        return Err("キャッシュ上限は 0〜1024 GB の範囲で入力してください".to_owned());
+        return Err(FormError::CacheLimitRange);
     }
     Ok(bytes.round() as u64)
 }
@@ -1039,8 +1183,10 @@ note = \"keep\"
         let loaded = load_from(&path);
         assert!(loaded.syntax_error);
         assert_eq!(loaded.settings, Settings::default());
-        let notice = loaded.notice.unwrap();
-        assert!(notice.contains("3 行"), "unexpected notice: {notice}");
+        assert!(matches!(
+            loaded.notice,
+            Some(LoadNotice::SyntaxError { line: 3, .. })
+        ));
 
         let modified = Settings {
             volume: 40,
@@ -1092,7 +1238,9 @@ cache_limit_bytes = -1
         assert!(loaded.settings.cache_enabled);
         assert_eq!(loaded.settings.cache_threshold_ms, DEFAULT_THRESHOLD_MS);
         assert_eq!(loaded.settings.cache_limit_bytes, DEFAULT_LIMIT_BYTES);
-        let notice = loaded.notice.unwrap();
+        let Some(LoadNotice::InvalidKeys(keys)) = loaded.notice else {
+            panic!("expected InvalidKeys notice, got {:?}", loaded.notice);
+        };
         for key in [
             "general.default_volume_percent",
             "audio.output_device",
@@ -1107,7 +1255,7 @@ cache_limit_bytes = -1
             "waveform.cache_threshold_seconds",
             "waveform.cache_limit_bytes",
         ] {
-            assert!(notice.contains(key), "missing {key} in {notice}");
+            assert!(keys.contains(&key), "missing {key} in {keys:?}");
         }
     }
 
@@ -1150,6 +1298,8 @@ cache_limit_bytes = -1
         let initial = Settings::default();
         assert_eq!(initial.cache_limit_bytes, 3 * 1024 * 1024);
         let next = Settings {
+            language: "en_us".into(),
+            theme: ThemeMode::Light,
             restore_volume: false,
             restore_speed: false,
             restore_loop_track: false,
@@ -1166,6 +1316,7 @@ cache_limit_bytes = -1
             volume_step_key: 10,
             volume_step_wheel: 2,
             speed_step_percent: 10,
+            loop_wait_ms: 3_000,
             waves: false,
             range_percent: true,
             min_view_ms: 500,
@@ -1194,7 +1345,10 @@ cache_limit_bytes = -1
             .parse()
             .unwrap();
         let loaded = parse(&doc.to_string());
-        assert!(loaded.notice.unwrap().contains("hotkeys"));
+        assert_eq!(
+            loaded.notice,
+            Some(LoadNotice::InvalidKeys(vec!["hotkeys"]))
+        );
         let initial = loaded.settings;
         assert_eq!(initial.hotkeys, Hotkeys::default());
         let mut current = initial.clone();
@@ -1206,11 +1360,89 @@ cache_limit_bytes = -1
     }
 
     #[test]
+    fn theme_mode_parses_resolves_and_falls_back_to_system() {
+        assert_eq!(Settings::default().theme, ThemeMode::System);
+        assert_eq!(
+            parse("[general]\ntheme = \"light\"").settings.theme,
+            ThemeMode::Light
+        );
+        assert_eq!(
+            parse("[general]\ntheme = \"DARK\"").settings.theme,
+            ThemeMode::Dark
+        );
+        assert_eq!(
+            parse("[general]\ntheme = \"system\"").settings.theme,
+            ThemeMode::System
+        );
+
+        let invalid = parse("[general]\ntheme = \"sepia\"");
+        assert_eq!(invalid.settings.theme, ThemeMode::System);
+        assert_eq!(
+            invalid.notice,
+            Some(LoadNotice::InvalidKeys(vec!["general.theme"]))
+        );
+
+        assert!(ThemeMode::Light.resolve_light(false));
+        assert!(!ThemeMode::Dark.resolve_light(true));
+        assert!(ThemeMode::System.resolve_light(true));
+        assert!(!ThemeMode::System.resolve_light(false));
+
+        for mode in [ThemeMode::Light, ThemeMode::Dark, ThemeMode::System] {
+            assert_eq!(ThemeMode::from_index(mode.to_index()), mode);
+        }
+    }
+
+    #[test]
+    fn language_setting_normalizes_and_rejects_invalid_values() {
+        assert_eq!(Settings::default().language, "system");
+        assert_eq!(
+            parse("[general]\nlanguage = \"en-US\"").settings.language,
+            "en_us"
+        );
+        assert_eq!(
+            parse("[general]\nlanguage = \"ja_jp\"").settings.language,
+            "ja_jp"
+        );
+        for invalid in ["\"\"", "\"ja/jp\"", "123"] {
+            let loaded = parse(&format!("[general]\nlanguage = {invalid}"));
+            assert_eq!(loaded.settings.language, "system");
+            assert_eq!(
+                loaded.notice,
+                Some(LoadNotice::InvalidKeys(vec!["general.language"]))
+            );
+        }
+    }
+
+    #[test]
     fn invalid_recent_limits_keep_the_default() {
         for invalid in ["0", "501", "\"50\""] {
             let loaded = parse(&format!("[general]\nrecent_limit = {invalid}"));
             assert_eq!(loaded.settings.recent_limit, crate::recent::DEFAULT_LIMIT);
-            assert!(loaded.notice.unwrap().contains("general.recent_limit"));
+            assert_eq!(
+                loaded.notice,
+                Some(LoadNotice::InvalidKeys(vec!["general.recent_limit"]))
+            );
+        }
+    }
+
+    #[test]
+    fn loop_wait_seconds_parses_boundaries_and_rejects_out_of_range() {
+        assert_eq!(Settings::default().loop_wait_ms, 0);
+        let zero = parse("[playback]\nloop_wait_seconds = 0");
+        assert!(zero.notice.is_none());
+        assert_eq!(zero.settings.loop_wait_ms, 0);
+
+        let max = parse("[playback]\nloop_wait_seconds = 60.0");
+        assert!(max.notice.is_none());
+        assert_eq!(max.settings.loop_wait_ms, 60_000);
+
+        for invalid in ["-0.1", "60.1", "\"1.0\""] {
+            let loaded = parse(&format!("[playback]\nloop_wait_seconds = {invalid}"));
+            assert_eq!(loaded.settings.loop_wait_ms, 0);
+            assert_eq!(
+                loaded.notice,
+                Some(LoadNotice::InvalidKeys(vec!["playback.loop_wait_seconds"]))
+            );
         }
     }
 
@@ -1219,9 +1451,15 @@ cache_limit_bytes = -1
         assert_eq!(format_seconds(1000), "1.0");
         assert_eq!(format_seconds(500), "0.5");
         assert_eq!(format_seconds(250), "0.25");
-        assert_eq!(parse_seconds("1.0", 0.0, 3600.0, "下限"), Ok(1000));
-        assert_eq!(parse_seconds("0.1", 0.01, 60.0, "微小移動"), Ok(100));
-        assert!(parse_seconds("-0.1", 0.0, 3600.0, "下限").is_err());
+        assert_eq!(
+            parse_seconds("1.0", 0.0, 3600.0, "settings.cache_threshold"),
+            Ok(1000)
+        );
+        assert_eq!(
+            parse_seconds("0.1", 0.01, 60.0, "settings.nudge_seconds"),
+            Ok(100)
+        );
+        assert!(parse_seconds("-0.1", 0.0, 3600.0, "settings.cache_threshold").is_err());
 
         assert_eq!(format_zoom_factor(200), "2.0");
         assert_eq!(format_zoom_factor(150), "1.5");
@@ -1236,8 +1474,11 @@ cache_limit_bytes = -1
         assert_eq!(parse_cache_limit("3", 1), Ok(3 * 1024 * 1024));
         assert!(parse_cache_limit("-1", 1).is_err());
 
-        assert_eq!(parse_int_range("16", 8, 64, "高さ"), Ok(16));
-        assert!(parse_int_range("7", 8, 64, "高さ").is_err());
-        assert!(parse_int_range("65", 8, 64, "高さ").is_err());
+        assert_eq!(
+            parse_int_range("16", 8, 64, "settings.minimap_height"),
+            Ok(16)
+        );
+        assert!(parse_int_range("7", 8, 64, "settings.minimap_height").is_err());
+        assert!(parse_int_range("65", 8, 64, "settings.minimap_height").is_err());
     }
 }

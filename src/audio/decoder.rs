@@ -97,19 +97,19 @@ impl Source {
             }
             tags.read(reader.metadata());
         }
-        let track = reader.default_track().ok_or("音声トラックがありません")?;
+        let track = reader.default_track().ok_or("err.audio_no_track")?;
         let params = &track.codec_params;
         let rate = params
             .sample_rate
             .filter(|r| *r > 0)
-            .ok_or("周波数が不明です")?;
+            .ok_or("err.audio_unknown_rate")?;
         let frames = params
             .n_frames
             .filter(|n| *n > 0)
-            .ok_or("曲の長さが不明です")?;
-        let channels = params.channels.ok_or("チャンネル数が不明です")?.count();
+            .ok_or("err.audio_unknown_duration")?;
+        let channels = params.channels.ok_or("err.audio_unknown_channels")?.count();
         if !(1..=2).contains(&channels) {
-            return Err("モノラルとステレオに対応しています".into());
+            return Err("err.audio_channels_unsupported".into());
         }
         let decoder = symphonia::default::get_codecs().make(params, &DecoderOptions::default())?;
         Ok(Self {
@@ -170,7 +170,7 @@ impl Source {
             if pcm.spec().channels.count() != self.info.channels
                 || pcm.spec().rate != self.info.rate
             {
-                return Err("再生中に音声形式が変化しました".into());
+                return Err("err.audio_format_changed".into());
             }
             if self.skip >= pcm.frames() as u64 {
                 self.skip -= pcm.frames() as u64;

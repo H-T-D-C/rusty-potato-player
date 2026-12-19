@@ -1,4 +1,8 @@
+import { Theme } from "theme.slint";
+import { I18n } from "i18n.slint";
 import { InputBox, CheckMark, CaptionHighlight } from "settings.slint";
+export { Theme } from "theme.slint";
+export { I18n } from "i18n.slint";
 export { SettingsWindow, HotkeyRow } from "settings.slint";
 
 struct MenuEntry {
@@ -14,7 +18,7 @@ struct MenuEntry {
 export struct RecentEntry { name: string, path: string }
 
 component Label inherits Text {
-    color: #ffffff;
+    color: Theme.text-primary;
     font-size: 12px;
     vertical-alignment: center;
     overflow: elide;
@@ -23,7 +27,7 @@ component Label inherits Text {
 component RecentTrackLabel inherits Rectangle {
     in property <string> text;
     in property <length> font-size: 12px;
-    in property <color> text-color: #ffffff;
+    in property <color> text-color: Theme.text-primary;
     in property <bool> scroll;
     in property <duration> scroll-start;
     private property <bool> moving: root.scroll && text-label.preferred-width > root.width;
@@ -47,7 +51,7 @@ component Button inherits Rectangle {
     in property <bool> active: true;
     in property <bool> transport;
     callback hit();
-    background: area.pressed ? #46643c : area.has-hover && active ? #3c3c3c : transparent;
+    background: area.pressed ? Theme.press-bg : area.has-hover && active ? Theme.hover-bg : transparent;
     border-radius: 2px;
     accessible-role: button;
     accessible-label: caption;
@@ -56,7 +60,7 @@ component Button inherits Rectangle {
         horizontal-alignment: center;
         font-size: root.transport ? 16px : 12px;
         font-family: root.transport ? "Segoe UI Symbol" : "Yu Gothic UI";
-        color: root.active ? #ffffff : #787878;
+        color: root.active ? Theme.text-primary : Theme.text-disabled;
     }
     area := TouchArea { enabled: root.active; clicked => { root.hit(); } }
 }
@@ -93,14 +97,14 @@ export component Player inherits Window {
     min-width: 500px;
     min-height: root.base-height;
     no-frame: true;
-    background: #1e1e1e;
+    background: Theme.window-bg;
     default-font-family: "Yu Gothic UI";
-    in property <string> track: "再生するファイルがありません";
+    in property <string> track;
     in property <string> artist;
     in property <string> format-ext;
     in property <int> kbps;
     in property <string> channels;
-    in property <string> info: "ここにドロップ、または Ctrl+O";
+    in property <string> info;
     in property <string> notice;
     in property <string> elapsed: "00:00";
     in property <string> duration: "00:00";
@@ -111,6 +115,7 @@ export component Player inherits Window {
     in property <bool> logging;
     in property <bool> has-file;
     in property <bool> ready;
+    in property <int> theme-mode: 2;
     callback refresh-taskbar(bool);
     changed ready => {
         if (!root.ready && root.nav-open) { root.close-nav(); }
@@ -253,7 +258,7 @@ export component Player inherits Window {
     // Title bar
     Rectangle {
         x: 1px; y: 1px; width: parent.width - 2px; height: 26px;
-        background: #2d2d2d;
+        background: Theme.title-bar-bg;
         Image {x: 9px; y: 5px; width: 16px; height: 16px; source: @image-url("../assets/icons/potato.png");}
         TouchArea {
             moved => { if (self.pressed) { root.action("move"); } }
@@ -262,32 +267,44 @@ export component Player inherits Window {
 
         // Top menu strip (60ms hidden + 140ms fade-in = 200ms to activate; instant switch once active)
         Rectangle {
-            x: 32px; y: 0px; width: 210px; height: 26px;
-            for item[i] in [
-                {caption: "ファイル", x: 0px, w: 64px},
-                {caption: "再生", x: 64px, w: 46px},
-                {caption: "表示", x: 110px, w: 46px},
-                {caption: "その他", x: 156px, w: 54px},
-            ]: Rectangle {
-                x: item.x; y: 0px; width: item.w; height: 26px;
+            x: 32px; y: 0px; width: tab3.x + tab3.width; height: 26px;
+            tab0 := Rectangle {
+                x: 0px; y: 0px; width: max(46px, tab0-label.preferred-width + 20px); height: 26px;
                 border-radius: 2px;
                 background:
-                    (root.menu-ready && root.menu == i)
-                        ? #3c3c3c :
-                    (top-bar-area.has-hover && top-bar-area.hover-index == i)
-                        ? #383838 : transparent;
-                Label {
-                    text: item.caption;
-                    font-size: 13px;
-                    horizontal-alignment: center;
-                    color: #ffffff;
-                }
+                    (root.menu-ready && root.menu == 0) ? Theme.hover-bg :
+                    (top-bar-area.has-hover && top-bar-area.hover-index == 0) ? Theme.top-hover-bg : transparent;
+                tab0-label := Label { text: I18n.menu-file; font-size: 13px; horizontal-alignment: center; color: Theme.text-primary; }
+            }
+            tab1 := Rectangle {
+                x: tab0.x + tab0.width; y: 0px; width: max(46px, tab1-label.preferred-width + 20px); height: 26px;
+                border-radius: 2px;
+                background:
+                    (root.menu-ready && root.menu == 1) ? Theme.hover-bg :
+                    (top-bar-area.has-hover && top-bar-area.hover-index == 1) ? Theme.top-hover-bg : transparent;
+                tab1-label := Label { text: I18n.menu-playback; font-size: 13px; horizontal-alignment: center; color: Theme.text-primary; }
+            }
+            tab2 := Rectangle {
+                x: tab1.x + tab1.width; y: 0px; width: max(46px, tab2-label.preferred-width + 20px); height: 26px;
+                border-radius: 2px;
+                background:
+                    (root.menu-ready && root.menu == 2) ? Theme.hover-bg :
+                    (top-bar-area.has-hover && top-bar-area.hover-index == 2) ? Theme.top-hover-bg : transparent;
+                tab2-label := Label { text: I18n.menu-view; font-size: 13px; horizontal-alignment: center; color: Theme.text-primary; }
+            }
+            tab3 := Rectangle {
+                x: tab2.x + tab2.width; y: 0px; width: max(46px, tab3-label.preferred-width + 20px); height: 26px;
+                border-radius: 2px;
+                background:
+                    (root.menu-ready && root.menu == 3) ? Theme.hover-bg :
+                    (top-bar-area.has-hover && top-bar-area.hover-index == 3) ? Theme.top-hover-bg : transparent;
+                tab3-label := Label { text: I18n.menu-other; font-size: 13px; horizontal-alignment: center; color: Theme.text-primary; }
             }
             top-bar-area := TouchArea {
                 private property <int> hover-index:
-                    self.mouse-x < 64px ? 0 :
-                    self.mouse-x < 110px ? 1 :
-                    self.mouse-x < 156px ? 2 : 3;
+                    self.mouse-x < tab1.x ? 0 :
+                    self.mouse-x < tab2.x ? 1 :
+                    self.mouse-x < tab3.x ? 2 : 3;
                 changed has-hover => {
                     root.top-menu-hovered = self.has-hover;
                     if (self.has-hover) {
@@ -316,17 +333,17 @@ export component Player inherits Window {
         Rectangle {
             x: parent.width - 102px; y: 0px; width: 34px; height: 26px;
             CaptionHighlight { hovered: min-area.has-hover; pressed: min-area.pressed; }
-            Rectangle { x: 12px; y: 13px; width: 10px; height: 1px; background: #ffffff; }
+            Rectangle { x: 12px; y: 13px; width: 10px; height: 1px; background: Theme.text-primary; }
             min-area := TouchArea {
                 accessible-role: button;
-                accessible-label: "最小化";
+                accessible-label: I18n.player-minimize;
                 clicked => { root.action("minimize"); }
             }
         }
         max-btn := Rectangle {
             x: parent.width - 68px; y: 0px; width: 34px; height: 26px;
             private property <bool> show-restore: root.is-maximized || root.is-fullscreen;
-            private property <color> glyph-color: root.size-locked && !self.show-restore ? #787878 : #ffffff;
+            private property <color> glyph-color: root.size-locked && !self.show-restore ? Theme.text-disabled : Theme.text-primary;
             CaptionHighlight { hovered: max-area.enabled && max-area.has-hover; pressed: max-area.pressed; }
             if !self.show-restore: Rectangle {
                 x: 12px; y: 8px; width: 10px; height: 10px;
@@ -345,7 +362,7 @@ export component Player inherits Window {
             max-area := TouchArea {
                 enabled: !root.size-locked || root.is-maximized || root.is-fullscreen;
                 accessible-role: button;
-                accessible-label: root.is-maximized || root.is-fullscreen ? "元のサイズに戻す" : "最大化";
+                accessible-label: root.is-maximized || root.is-fullscreen ? I18n.player-restore-window : I18n.player-maximize;
                 clicked => { root.action("maximize"); }
             }
         }
@@ -353,12 +370,13 @@ export component Player inherits Window {
             x: parent.width - 34px; y: 0px; width: 34px; height: 26px;
             CaptionHighlight {
                 hovered: close-area.has-hover; pressed: close-area.pressed;
-                hover-color: #c42b1c; press-color: #9a2a2a;
+                hover-color: Theme.close-hover-bg; press-color: Theme.close-press-bg;
             }
             Path {
                 x: 12px; y: 8px; width: 10px; height: 10px;
                 viewbox-width: 10; viewbox-height: 10;
-                stroke: #ffffff; stroke-width: 1.2px;
+                stroke: close-area.has-hover || close-area.pressed ? Theme.close-hover-fg : Theme.text-primary;
+                stroke-width: 1.2px;
                 MoveTo { x: 0.5; y: 0.5; }
                 LineTo { x: 9.5; y: 9.5; }
                 MoveTo { x: 9.5; y: 0.5; }
@@ -366,14 +384,14 @@ export component Player inherits Window {
             }
             close-area := TouchArea {
                 accessible-role: button;
-                accessible-label: "閉じる";
+                accessible-label: I18n.player-close;
                 clicked => { root.action("exit"); }
             }
         }
     }
 
     // Track title and info
-    Label {x: 9px; y: 30px; height: 20px; width: parent.width - 18px; text: root.track; font-size: 15px; font-weight: 600; color: #ffffff;}
+    Label {x: 9px; y: 30px; height: 20px; width: parent.width - 18px; text: root.has-file ? root.track : I18n.player-no-track; font-size: 15px; font-weight: 600; color: Theme.text-primary;}
     Rectangle {
         x: 9px; y: 50px; height: 17px;
         width: parent.width - 18px;
@@ -381,42 +399,44 @@ export component Player inherits Window {
         artist-label := Label {
             x: 0px;
             width: root.artist != "" && parent.available >= 24px ? min(self.preferred-width, parent.available) : 0px;
-            text: root.artist; color: #e2e2e2;
+            text: root.artist; color: Theme.text-secondary;
             visible: self.width > 0px;
         }
         if artist-label.width > 0px: Label {
-            x: artist-label.width; width: 12px; text: "|"; horizontal-alignment: center; color: #c8c8c8;
+            x: artist-label.width; width: 12px; text: "|"; horizontal-alignment: center; color: Theme.text-separator;
         }
         details := Label {
             x: artist-label.width > 0px ? artist-label.width + 12px : 0px;
             width: parent.width - self.x;
-            text: (root.format-ext != "" ? root.format-ext + " | " : "")
-                + (root.kbps > 0 ? root.kbps + " kbps | " : "")
-                + root.info
-                + (root.channels != "" ? " | " + root.channels : "");
-            color: #e2e2e2;
+            text: root.has-file
+                ? ((root.format-ext != "" ? root.format-ext + " | " : "")
+                    + (root.kbps > 0 ? root.kbps + " kbps | " : "")
+                    + root.info
+                    + (root.channels != "" ? " | " + root.channels : ""))
+                : I18n.player-drop-or-open;
+            color: Theme.text-secondary;
         }
     }
 
     // Main waveform
     if waves: Rectangle {
         x: root.side; y: 67px; width: root.plot-width; height: 56px;
-        background: #252525; clip: true;
+        background: Theme.wave-bg; clip: true;
         Image {width: parent.width; height: parent.height; source: root.waveform; image-fit: fill;}
         if root.selecting || root.loop-a >= 0: Rectangle {
             private property <float> a: root.selecting ? min(wave-drag.anchor, wave-drag.fraction) : (root.loop-a - root.start) / root.span;
             private property <float> b: root.selecting ? max(wave-drag.anchor, wave-drag.fraction) : (root.loop-b - root.start) / root.span;
-            private property <color> accent: root.selecting || root.range-active || root.loop-b < 0 ? #ffbf64 : #a3a3a3;
+            private property <color> accent: root.selecting || root.range-active || root.loop-b < 0 ? Theme.loop-accent : Theme.loop-inactive;
             x: self.a * parent.width;
             width: max(2px, (self.b - self.a) * parent.width);
-            background: root.range-active || root.selecting ? #ffbf6428 : transparent;
+            background: root.range-active || root.selecting ? Theme.loop-fill : transparent;
             Rectangle { x: 0px; width: 2px; background: parent.accent; }
             Rectangle { x: parent.width - 2px; width: 2px; background: parent.accent; }
         }
         if root.ready && root.position >= root.start && root.position <= root.start + root.span: Rectangle {
-            width: 1px; background: white; x: (parent.width - 1px) * (root.position - root.start) / root.span;
+            width: 1px; background: Theme.playhead; x: (parent.width - 1px) * (root.position - root.start) / root.span;
         }
-        Label {text: root.wave-status; color: #e2e2e2; horizontal-alignment: center;}
+        Label {text: root.wave-status; color: Theme.text-secondary; horizontal-alignment: center;}
         wave-drag := DragBar {
             enabled: root.ready;
             allow-selection: true;
@@ -437,34 +457,38 @@ export component Player inherits Window {
     // Seek bar
     seek := Rectangle {
         y: root.waves ? 125px : 69px; height: 20px;
-        Label {x: 1px; width: root.side - 2px; text: root.elapsed; horizontal-alignment: center; font-family: "Consolas"; font-size: 11px; color: #e8e8e8;}
-        Label {x: parent.width - root.side; width: root.side; text: root.duration; horizontal-alignment: center; font-family: "Consolas"; font-size: 11px; color: #e8e8e8;}
+        Label {x: 1px; width: root.side - 2px; text: root.elapsed; horizontal-alignment: center; font-family: "Consolas"; font-size: 11px; color: Theme.text-time;}
+        Label {x: parent.width - root.side; width: root.side; text: root.duration; horizontal-alignment: center; font-family: "Consolas"; font-size: 11px; color: Theme.text-time;}
         Rectangle {
             x: root.side; width: root.plot-width;
-            Rectangle {y: 8px; height: 4px; x: 5px; width: parent.width - 10px; background: root.ready ? #ddd : #525252;}
+            Rectangle {y: 8px; height: 4px; x: 5px; width: parent.width - 10px; background: root.ready ? Theme.seek-track : Theme.seek-track-disabled;}
             if root.loop-a >= 0: Rectangle {
                 x: 5px + root.loop-a * (parent.width - 10px); y: 8px; height: 4px;
                 width: max(2px, (root.loop-b - root.loop-a) * (parent.width - 10px));
-                background: root.range-active || root.loop-b < 0 ? #ffbf64 : #999;
+                background: root.range-active || root.loop-b < 0 ? Theme.loop-accent : Theme.seek-loop-inactive;
             }
-            Rectangle {x: (parent.width - 10px) * root.position; y: 1px; width: 10px; height: 18px; background: root.ready ? #eee : #888; border-width: 1px; border-color: #888;}
+            Rectangle {
+                x: (parent.width - 10px) * root.position; y: 1px; width: 10px; height: 18px;
+                background: root.ready ? Theme.thumb-bg : Theme.thumb-bg-disabled;
+                border-width: 1px; border-color: Theme.thumb-border;
+            }
             DragBar {inset: 5px; enabled: root.ready; drag(p, done) => {root.scrub(p,done);}}
         }
     }
 
     // Minimap
     if show-minimap: Rectangle {
-        x: root.side; y: 147px; width: root.plot-width; height: root.minimap-height; background: #3c3c3c;
+        x: root.side; y: 147px; width: root.plot-width; height: root.minimap-height; background: Theme.minimap-bg;
         private property <length> vis-w: max(16px, root.span * self.width);
         private property <length> vis-x: clamp(root.start * self.width, 0px, self.width - self.vis-w);
         Image {width: parent.width; height: parent.height; source: root.overview; image-fit: fill;}
         if root.ready: Rectangle {
             x: parent.vis-x; width: parent.vis-w;
-            background: #46643c45; border-width: 1px; border-color: #64c864; clip: true;
-            Rectangle {x: 0px; width: 8px; background: #64c864;}
-            Rectangle {width: 8px; x: parent.width - 8px; background: #64c864;}
+            background: Theme.minimap-fill; border-width: 1px; border-color: Theme.minimap-frame; clip: true;
+            Rectangle {x: 0px; width: 8px; background: Theme.minimap-frame;}
+            Rectangle {width: 8px; x: parent.width - 8px; background: Theme.minimap-frame;}
         }
-        if root.ready: Rectangle {x: (parent.width - 1px) * root.position; width: 1px; background: #fff;}
+        if root.ready: Rectangle {x: (parent.width - 1px) * root.position; width: 1px; background: Theme.playhead;}
         TouchArea {
             enabled: root.ready;
             private property <int> mode: 0;
@@ -511,14 +535,14 @@ export component Player inherits Window {
 
     // Visible range label (below minimap, click to toggle seconds / percent)
     if waves && ready: Label {
-        x: (parent.width - 180px) / 2;
+        x: (parent.width - 240px) / 2;
         y: seek.y + (root.show-minimap ? (root.minimap-height + 24px) : 22px);
-        width: 180px;
+        width: 240px;
         height: 16px;
-        text: root.range-percent ? "表示範囲: " + round(root.span * 1000) / 10 + "%" : root.range-label;
+        text: root.range-percent ? I18n.player-range-prefix + " " + round(root.span * 1000) / 10 + "%" : root.range-label;
         horizontal-alignment: center;
         font-size: 11px;
-        color: #e2e2e2;
+        color: Theme.text-secondary;
         TouchArea {
             mouse-cursor: pointer;
             clicked => { root.range-percent = !root.range-percent; }
@@ -533,7 +557,7 @@ export component Player inherits Window {
             : seek.y + (root.show-minimap ? (root.minimap-height + 26px) : 26px);
         width: root.width - 18px;
         height: 16px;
-        color: root.notice != "" || root.range-active || root.loop-b < 0 ? #ffbf82 : #e0e0e0;
+        color: root.notice != "" || root.range-active || root.loop-b < 0 ? Theme.text-notice : Theme.text-loop-inactive;
         text: root.notice != "" ? root.notice : root.loop-info;
         horizontal-alignment: root.notice != "" ? left : center;
     }
@@ -541,16 +565,20 @@ export component Player inherits Window {
     // Bottom transport and volume bar
     Rectangle {
         y: parent.height - 32px; height: 28px;
-        for item[i] in [{symbol:"⏮", cmd:"home", name:"先頭へ戻る"}, {symbol:root.playing ? "⏸" : "▶", cmd:"play", name:root.playing ? "一時停止" : "再生"}, {symbol:"⏹", cmd:"stop", name:"停止"}]: Button {
+        for item[i] in [
+            {symbol:"⏮", cmd:"home", name: I18n.menu-home},
+            {symbol:root.playing ? "⏸" : "▶", cmd:"play", name: root.playing ? I18n.menu-pause : I18n.menu-play},
+            {symbol:"⏹", cmd:"stop", name: I18n.menu-stop},
+        ]: Button {
             x: 9px + i * 32px; width: 32px;
             caption: item.symbol; accessible-label: item.name;
             transport: true; active: root.ready;
             hit => {root.action(item.cmd);}
         }
-        Button { x: parent.width / 2 - 66px; width: 52px; caption: root.speed-label; hit => {root.action("normal");}
+        Button { x: parent.width / 2 - 68px; width: 52px; caption: root.speed-label; hit => {root.action("normal");}
             TouchArea {scroll-event(e) => {root.action(e.delta-y > 0px ? "faster" : "slower"); return accept;} clicked => {root.action("normal");}}
         }
-        Button { x: parent.width / 2 - 12px; width: 82px; caption: root.range-active ? "ループ: A–B" : root.looping ? "ループ: 1曲" : "ループ: オフ"; hit => {root.action("loop");} }
+        Button { x: parent.width / 2 - 14px; width: 96px; caption: root.range-active ? I18n.player-loop-ab : root.looping ? I18n.player-loop-track : I18n.player-loop-off; hit => {root.action("loop");} }
         Rectangle {
             x: parent.width - 140px; width: 130px;
             private property <length> thumb-x: 60px * root.volume / 100;
@@ -560,13 +588,18 @@ export component Player inherits Window {
                 && vol-drag.mouse-x <= self.thumb-x + 10px
                 && vol-drag.mouse-y >= 5px
                 && vol-drag.mouse-y <= 23px;
-            Image {x: 0px; y: 6px; width: 16px; height: 16px; source: root.muted || root.volume == 0 ? @image-url("../assets/icons/speaker_dark_0.png") : root.volume <= 50 ? @image-url("../assets/icons/speaker_dark_1.png") : @image-url("../assets/icons/speaker_dark_2.png");}
+            Image {
+                x: 0px; y: 6px; width: 16px; height: 16px;
+                source: Theme.light
+                    ? (root.muted || root.volume == 0 ? @image-url("../assets/icons/speaker_light_0.png") : root.volume <= 50 ? @image-url("../assets/icons/speaker_light_1.png") : @image-url("../assets/icons/speaker_light_2.png"))
+                    : (root.muted || root.volume == 0 ? @image-url("../assets/icons/speaker_dark_0.png") : root.volume <= 50 ? @image-url("../assets/icons/speaker_dark_1.png") : @image-url("../assets/icons/speaker_dark_2.png"));
+            }
             TouchArea {x: 0px; width: 19px; mouse-cursor: pointer; clicked => {root.action("mute");}}
-            Rectangle {x: 24px; width: 60px; y: 12px; height: 4px; background: #ddd;}
+            Rectangle {x: 24px; width: 60px; y: 12px; height: 4px; background: Theme.seek-track;}
             Rectangle {
                 x: 19px + parent.thumb-x; width: 10px; y: 5px; height: 18px;
-                background: vol-drag.pressed ? #a8a8a8 : parent.thumb-hover ? #bdbdbd : #eeeeee;
-                border-color: vol-drag.pressed ? #ffffff : parent.thumb-hover ? #dddddd : #888888;
+                background: vol-drag.pressed ? Theme.thumb-bg-press : parent.thumb-hover ? Theme.thumb-bg-hover : Theme.thumb-bg;
+                border-color: vol-drag.pressed ? Theme.thumb-border-press : parent.thumb-hover ? Theme.thumb-border-hover : Theme.thumb-border;
                 border-width: 1px;
             }
             vol-drag := DragBar {
@@ -575,12 +608,12 @@ export component Player inherits Window {
                 drag(p,done) => {root.gain(p);}
                 scroll-event(e) => {root.action(e.delta-y > 0px ? "volume-up" : "volume-down"); return accept;}
             }
-            Label {x: 90px; width: 38px; horizontal-alignment: center; color: #e8e8e8; text: root.volume + "%"; font-size: 11px;}
+            Label {x: 90px; width: 38px; horizontal-alignment: center; color: Theme.text-time; text: root.volume + "%"; font-size: 11px;}
         }
     }
 
     // Outer frame border
-    Rectangle {border-width: 1px; border-color: #4a4a4a;}
+    Rectangle {border-width: 1px; border-color: Theme.window-border;}
 
     // 8-way resize edges and pixel-art corner grip
     if root.can-resize: TouchArea {
@@ -627,7 +660,7 @@ export component Player inherits Window {
             {x: 6px, y: 6px}, {x: 10px, y: 6px},
             {x: 2px, y: 10px}, {x: 6px, y: 10px}, {x: 10px, y: 10px},
         ]: Rectangle {
-            x: dot.x; y: dot.y; width: 2px; height: 2px; background: #9a9a9a;
+            x: dot.x; y: dot.y; width: 2px; height: 2px; background: Theme.resize-grip;
         }
         TouchArea {
             mouse-cursor: nwse-resize;
@@ -636,58 +669,64 @@ export component Player inherits Window {
     }
 
     // Menu definitions
+    private property <length> dropdown-x:
+        32px + (root.menu == 0 ? tab0.x :
+                root.menu == 1 ? tab1.x :
+                root.menu == 2 ? tab2.x : tab3.x);
+    private property <length> dropdown-w: 224px;
+
     private property <[MenuEntry]> items:
         menu == 0 ? [
-            {name: "開く…", shortcut: root.shortcut-label("open", root.hotkey-labels), cmd: "open", checked: false, sep: false, submenu: false, disabled: false},
-            {name: "最近再生した曲", shortcut: "", cmd: "noop", checked: false, sep: false, submenu: true, disabled: false},
-            {name: "ファイルの場所を開く", shortcut: "", cmd: "open-location", checked: false, sep: false, submenu: false, disabled: !root.has-file},
-            {name: "ターミナルで開く", shortcut: "", cmd: "open-terminal", checked: false, sep: false, submenu: false, disabled: !root.has-file},
-            {name: "設定…", shortcut: "", cmd: "settings", checked: false, sep: false, submenu: false, disabled: false},
-            {name: "終了", shortcut: "", cmd: "exit", checked: false, sep: false, submenu: false, disabled: false},
+            {name: I18n.menu-file-open, shortcut: root.shortcut-label("open", root.hotkey-labels), cmd: "open", checked: false, sep: false, submenu: false, disabled: false},
+            {name: I18n.menu-file-recent, shortcut: "", cmd: "noop", checked: false, sep: false, submenu: true, disabled: false},
+            {name: I18n.menu-file-open-location, shortcut: "", cmd: "open-location", checked: false, sep: false, submenu: false, disabled: !root.has-file},
+            {name: I18n.menu-file-open-terminal, shortcut: "", cmd: "open-terminal", checked: false, sep: false, submenu: false, disabled: !root.has-file},
+            {name: I18n.menu-file-settings, shortcut: "", cmd: "settings", checked: false, sep: false, submenu: false, disabled: false},
+            {name: I18n.menu-file-exit, shortcut: "", cmd: "exit", checked: false, sep: false, submenu: false, disabled: false},
         ] :
         menu == 1 ? [
-            {name: playing ? "一時停止" : "再生", shortcut: root.shortcut-label("play", root.hotkey-labels), cmd: "play", checked: false, sep: false, submenu: false, disabled: false},
-            {name: "停止", shortcut: root.shortcut-label("stop", root.hotkey-labels), cmd: "stop", checked: false, sep: false, submenu: false, disabled: false},
-            {name: "先頭へ戻る", shortcut: root.shortcut-label("home", root.hotkey-labels), cmd: "home", checked: false, sep: true, submenu: false, disabled: false},
-            {name: "指定時刻へ移動", shortcut: root.shortcut-label("goto", root.hotkey-labels), cmd: "goto", checked: false, sep: false, submenu: false, disabled: !root.ready},
-            {name: "速度を上げる", shortcut: root.shortcut-label("faster", root.hotkey-labels), cmd: "faster", checked: false, sep: true, submenu: false, disabled: false},
-            {name: "速度を下げる", shortcut: root.shortcut-label("slower", root.hotkey-labels), cmd: "slower", checked: false, sep: false, submenu: false, disabled: false},
-            {name: "等速に戻す", shortcut: root.shortcut-label("normal", root.hotkey-labels), cmd: "normal", checked: false, sep: false, submenu: false, disabled: false},
-            {name: "ループ設定", shortcut: "", cmd: "noop", checked: false, sep: true, submenu: true, disabled: false},
+            {name: playing ? I18n.menu-pause : I18n.menu-play, shortcut: root.shortcut-label("play", root.hotkey-labels), cmd: "play", checked: false, sep: false, submenu: false, disabled: false},
+            {name: I18n.menu-stop, shortcut: root.shortcut-label("stop", root.hotkey-labels), cmd: "stop", checked: false, sep: false, submenu: false, disabled: false},
+            {name: I18n.menu-home, shortcut: root.shortcut-label("home", root.hotkey-labels), cmd: "home", checked: false, sep: true, submenu: false, disabled: false},
+            {name: I18n.menu-goto, shortcut: root.shortcut-label("goto", root.hotkey-labels), cmd: "goto", checked: false, sep: false, submenu: false, disabled: !root.ready},
+            {name: I18n.menu-faster, shortcut: root.shortcut-label("faster", root.hotkey-labels), cmd: "faster", checked: false, sep: true, submenu: false, disabled: false},
+            {name: I18n.menu-slower, shortcut: root.shortcut-label("slower", root.hotkey-labels), cmd: "slower", checked: false, sep: false, submenu: false, disabled: false},
+            {name: I18n.menu-normal-speed, shortcut: root.shortcut-label("normal", root.hotkey-labels), cmd: "normal", checked: false, sep: false, submenu: false, disabled: false},
+            {name: I18n.menu-loop-settings, shortcut: "", cmd: "noop", checked: false, sep: true, submenu: true, disabled: false},
         ] :
         menu == 2 ? [
-            {name: "常に最前面", shortcut: "", cmd: "always-on-top", checked: root.stay-on-top, sep: false, submenu: false, disabled: false},
-            {name: "ウィンドウサイズ固定", shortcut: "", cmd: "size-locked", checked: root.size-locked, sep: false, submenu: false, disabled: false},
-            {name: "波形", shortcut: "", cmd: "noop", checked: false, sep: false, submenu: true, disabled: false},
-            {name: "モード", shortcut: "", cmd: "noop", checked: false, sep: true, submenu: true, disabled: false},
-            {name: "全画面表示", shortcut: "", cmd: "fullscreen", checked: root.is-fullscreen, sep: false, submenu: false, disabled: false},
+            {name: I18n.menu-always-on-top, shortcut: "", cmd: "always-on-top", checked: root.stay-on-top, sep: false, submenu: false, disabled: false},
+            {name: I18n.menu-lock-window-size, shortcut: "", cmd: "size-locked", checked: root.size-locked, sep: false, submenu: false, disabled: false},
+            {name: I18n.menu-waveform, shortcut: "", cmd: "noop", checked: false, sep: false, submenu: true, disabled: false},
+            {name: I18n.menu-theme-mode, shortcut: "", cmd: "noop", checked: false, sep: true, submenu: true, disabled: false},
+            {name: I18n.menu-fullscreen, shortcut: "", cmd: "fullscreen", checked: root.is-fullscreen, sep: false, submenu: false, disabled: false},
         ] :
         menu == 3 ? [
-            {name: "ミュート切替", shortcut: root.shortcut-label("mute", root.hotkey-labels), cmd: "mute", checked: root.muted, sep: false, submenu: false, disabled: false},
-            {name: "出力機器", shortcut: "", cmd: "noop", checked: false, sep: true, submenu: true, disabled: false},
-            {name: "バージョン情報", shortcut: "", cmd: "about", checked: false, sep: true, submenu: false, disabled: false},
+            {name: I18n.menu-mute-toggle, shortcut: root.shortcut-label("mute", root.hotkey-labels), cmd: "mute", checked: root.muted, sep: false, submenu: false, disabled: false},
+            {name: I18n.menu-output-device, shortcut: "", cmd: "noop", checked: false, sep: true, submenu: true, disabled: false},
+            {name: I18n.menu-about, shortcut: "", cmd: "about", checked: false, sep: true, submenu: false, disabled: false},
         ] :
         [];
 
     private property <[MenuEntry]> sub-items:
         sub-menu == 0 ? [
-            {name: "波形を表示", shortcut: root.shortcut-label("waves", root.hotkey-labels), cmd: "waves", checked: root.waves, sep: false, submenu: false, disabled: false},
-            {name: "拡大", shortcut: root.shortcut-label("zoom-in", root.hotkey-labels), cmd: "zoom-in", checked: false, sep: true, submenu: false, disabled: false},
-            {name: "縮小", shortcut: root.shortcut-label("zoom-out", root.hotkey-labels), cmd: "zoom-out", checked: false, sep: false, submenu: false, disabled: false},
-            {name: "曲全体を表示", shortcut: root.shortcut-label("full", root.hotkey-labels), cmd: "full", checked: false, sep: false, submenu: false, disabled: false},
-            {name: "指定範囲を表示", shortcut: root.shortcut-label("range", root.hotkey-labels), cmd: "range", checked: false, sep: false, submenu: false, disabled: !root.ready},
+            {name: I18n.menu-show-waveform, shortcut: root.shortcut-label("waves", root.hotkey-labels), cmd: "waves", checked: root.waves, sep: false, submenu: false, disabled: false},
+            {name: I18n.menu-zoom-in, shortcut: root.shortcut-label("zoom-in", root.hotkey-labels), cmd: "zoom-in", checked: false, sep: true, submenu: false, disabled: false},
+            {name: I18n.menu-zoom-out, shortcut: root.shortcut-label("zoom-out", root.hotkey-labels), cmd: "zoom-out", checked: false, sep: false, submenu: false, disabled: false},
+            {name: I18n.menu-show-full, shortcut: root.shortcut-label("full", root.hotkey-labels), cmd: "full", checked: false, sep: false, submenu: false, disabled: false},
+            {name: I18n.menu-show-range, shortcut: root.shortcut-label("range", root.hotkey-labels), cmd: "range", checked: false, sep: false, submenu: false, disabled: !root.ready},
         ] :
         sub-menu == 1 ? [
-            {name: "ライト", shortcut: "", cmd: "noop", checked: false, sep: false, submenu: false, disabled: false},
-            {name: "ダーク", shortcut: "", cmd: "noop", checked: true, sep: false, submenu: false, disabled: false},
-            {name: "システム", shortcut: "", cmd: "noop", checked: false, sep: false, submenu: false, disabled: false},
+            {name: I18n.menu-theme-light, shortcut: "", cmd: "theme-light", checked: root.theme-mode == 0, sep: false, submenu: false, disabled: false},
+            {name: I18n.menu-theme-dark, shortcut: "", cmd: "theme-dark", checked: root.theme-mode == 1, sep: false, submenu: false, disabled: false},
+            {name: I18n.menu-theme-system, shortcut: "", cmd: "theme-system", checked: root.theme-mode == 2, sep: false, submenu: false, disabled: false},
         ] :
         sub-menu == 2 ? [
-            {name: "始点 A を設定", shortcut: root.shortcut-label("loop-a", root.hotkey-labels), cmd: "loop-a", checked: false, sep: false, submenu: false, disabled: false},
-            {name: "終点 B を設定", shortcut: root.shortcut-label("loop-b", root.hotkey-labels), cmd: "loop-b", checked: false, sep: false, submenu: false, disabled: false},
-            {name: "ループ切替", shortcut: root.shortcut-label("loop", root.hotkey-labels), cmd: "loop", checked: false, sep: true, submenu: false, disabled: false},
-            {name: "1曲ループ", shortcut: "", cmd: "loop-track", checked: root.looping, sep: false, submenu: false, disabled: false},
-            {name: "ループ解除", shortcut: root.shortcut-label("loop-clear", root.hotkey-labels), cmd: "loop-clear", checked: false, sep: false, submenu: false, disabled: false},
+            {name: I18n.menu-loop-set-a, shortcut: root.shortcut-label("loop-a", root.hotkey-labels), cmd: "loop-a", checked: false, sep: false, submenu: false, disabled: false},
+            {name: I18n.menu-loop-set-b, shortcut: root.shortcut-label("loop-b", root.hotkey-labels), cmd: "loop-b", checked: false, sep: false, submenu: false, disabled: false},
+            {name: I18n.menu-loop-toggle, shortcut: root.shortcut-label("loop", root.hotkey-labels), cmd: "loop", checked: false, sep: true, submenu: false, disabled: false},
+            {name: I18n.menu-loop-track, shortcut: "", cmd: "loop-track", checked: root.looping, sep: false, submenu: false, disabled: false},
+            {name: I18n.menu-loop-clear, shortcut: root.shortcut-label("loop-clear", root.hotkey-labels), cmd: "loop-clear", checked: false, sep: false, submenu: false, disabled: false},
         ] :
         [];
 
@@ -706,15 +745,13 @@ export component Player inherits Window {
         }
 
         if root.menu-opacity > 0.0: Rectangle {
-            x: root.menu == 0 ? 32px :
-               root.menu == 1 ? 96px :
-               root.menu == 2 ? 142px : 188px;
+            x: root.dropdown-x;
             y: 0px;
-            width: 196px;
+            width: root.dropdown-w;
             height: min(root.items.length * root.row-height + 4px, parent.height - 6px);
-            background: #2b2b2b;
+            background: Theme.menu-bg;
             border-width: 1px;
-            border-color: #555555;
+            border-color: Theme.menu-border;
             opacity: root.menu-opacity;
             clip: true;
 
@@ -736,10 +773,10 @@ export component Player inherits Window {
                                         || (root.menu == 2 && root.sub-menu == 0 && i == 2)
                                         || (root.menu == 2 && root.sub-menu == 1 && i == 3)
                                         || (root.menu == 3 && root.sub-menu == 3 && i == 1)))
-                                ? #3e3e3e : transparent;
+                                ? Theme.menu-hover : transparent;
                         if item.sep: Rectangle {
                             x: 8px; y: 0px; width: parent.width - 16px; height: 1px;
-                            background: #525252;
+                            background: Theme.menu-sep;
                         }
                         if item.checked: CheckMark {
                             x: 8px;
@@ -751,13 +788,13 @@ export component Player inherits Window {
                             height: parent.height;
                             text: item.name;
                             font-size: 13px;
-                            color: item.disabled ? #787878 : #ffffff;
+                            color: item.disabled ? Theme.text-disabled : Theme.text-primary;
                             horizontal-alignment: left;
                         }
                         if item.shortcut != "": Label {
                             x: parent.width - 52px; y: 0px; width: 44px; height: parent.height;
                             text: item.shortcut;
-                            color: #cccccc;
+                            color: Theme.text-shortcut;
                             font-size: 11px;
                             horizontal-alignment: right;
                         }
@@ -768,7 +805,7 @@ export component Player inherits Window {
                             height: 9px;
                             viewbox-width: 5;
                             viewbox-height: 9;
-                            fill: #d8d8d8;
+                            fill: Theme.menu-arrow;
                             MoveTo { x: 0; y: 0; }
                             LineTo { x: 5; y: 4.5; }
                             LineTo { x: 0; y: 9; }
@@ -819,18 +856,19 @@ export component Player inherits Window {
             }
         }
 
-        // Side submenu for "波形" (0), "モード" (1), and "ループ設定" (2)
+        // Side submenu for Waveform (0), Theme (1), and Loop Settings (2)
         if root.menu-ready && (sub-menu == 0 || sub-menu == 1 || sub-menu == 2): Rectangle {
-            x: root.sub-menu == 2 ? (96px + 195px) : (142px + 195px);
+            width: root.sub-menu == 2 ? 212px : root.sub-menu == 0 ? 196px : 148px;
+            private property <bool> open-right: root.dropdown-x + root.dropdown-w - 1px + self.width + 4px <= parent.width;
+            x: self.open-right ? (root.dropdown-x + root.dropdown-w - 1px) : max(4px, root.dropdown-x - self.width + 1px);
             y: min(
                 (root.sub-menu == 0 ? 54px : root.sub-menu == 1 ? 80px : 2px + 7 * root.row-height),
                 max(0px, parent.height - self.height - 4px)
             );
-            width: root.sub-menu == 2 ? 186px : 158px;
             height: min(root.sub-items.length * 26px + 4px, parent.height - 6px);
-            background: #2b2b2b;
+            background: Theme.menu-bg;
             border-width: 1px;
-            border-color: #555555;
+            border-color: Theme.menu-border;
             opacity: root.menu-opacity;
             clip: true;
 
@@ -844,10 +882,10 @@ export component Player inherits Window {
                     for item[i] in root.sub-items: Rectangle {
                         x: 2px; y: 2px + i * 26px; width: parent.width - 4px; height: 26px;
                         border-radius: 2px;
-                        background: sub-area.has-hover && sub-area.hover-row == i ? #3e3e3e : transparent;
+                        background: !item.disabled && sub-area.has-hover && sub-area.hover-row == i ? Theme.menu-hover : transparent;
                         if item.sep: Rectangle {
                             x: 8px; y: 0px; width: parent.width - 16px; height: 1px;
-                            background: #525252;
+                            background: Theme.menu-sep;
                         }
                         if item.checked: CheckMark {
                             x: 8px;
@@ -859,13 +897,13 @@ export component Player inherits Window {
                             height: parent.height;
                             text: item.name;
                             font-size: root.sub-menu == 0 ? 12px : 13px;
-                            color: item.disabled ? #787878 : #ffffff;
+                            color: item.disabled ? Theme.text-disabled : Theme.text-primary;
                             horizontal-alignment: left;
                         }
                         if item.shortcut != "": Label {
                             x: parent.width - 52px; y: 0px; width: 44px; height: parent.height;
                             text: item.shortcut;
-                            color: #cccccc;
+                            color: Theme.text-shortcut;
                             font-size: 11px;
                             horizontal-alignment: right;
                         }
@@ -893,16 +931,18 @@ export component Player inherits Window {
             }
         }
 
-        // Side submenu for "出力機器" (3), flips to left side of "その他" when window is narrow
+        // Side submenu for Output Device (3), flips left when window is narrow
         if root.menu-ready && sub-menu == 3: Rectangle {
-            private property <bool> open-right: parent.width >= 603px;
-            width: self.open-right ? min(260px, parent.width - 387px) : 185px;
-            x: self.open-right ? (188px + 195px) : max(4px, 188px - self.width + 1px);
+            private property <bool> open-right: root.dropdown-x + root.dropdown-w - 1px + 200px <= parent.width;
+            width: self.open-right
+                ? min(260px, parent.width - (root.dropdown-x + root.dropdown-w + 3px))
+                : min(220px, max(160px, root.dropdown-x - 3px));
+            x: self.open-right ? (root.dropdown-x + root.dropdown-w - 1px) : max(4px, root.dropdown-x - self.width + 1px);
             y: min(28px, max(0px, parent.height - self.height - 4px));
             height: min(root.device-labels.length * 26px + 4px, parent.height - 6px);
-            background: #2b2b2b;
+            background: Theme.menu-bg;
             border-width: 1px;
-            border-color: #555555;
+            border-color: Theme.menu-border;
             opacity: root.menu-opacity;
             clip: true;
             Flickable {
@@ -915,12 +955,12 @@ export component Player inherits Window {
                     for label[i] in root.device-labels: Rectangle {
                         x: 2px; y: 2px + i * 26px; width: parent.width - 4px; height: 26px;
                         border-radius: 2px;
-                        background: dev-area.has-hover && dev-area.hover-row == i ? #3e3e3e : transparent;
+                        background: dev-area.has-hover && dev-area.hover-row == i ? Theme.menu-hover : transparent;
                         Label {
                             x: 10px; y: 0px; width: parent.width - 20px; height: parent.height;
                             text: label;
                             font-size: 13px;
-                            color: #ffffff;
+                            color: Theme.text-primary;
                             horizontal-alignment: left;
                         }
                     }
@@ -948,9 +988,9 @@ export component Player inherits Window {
         }
         // Recent tracks, to the right of the File menu.
         if root.recent-menu-open: recent-panel := Rectangle {
-            x: 227px;
+            x: root.dropdown-x + root.dropdown-w - 1px;
             y: min(28px, max(0px, parent.height - self.height - 4px));
-            width: min(root.recent-entries.length == 0 ? 140px : 252px, parent.width - self.x - 4px);
+            width: min(root.recent-entries.length == 0 ? 160px : 240px, parent.width - self.x - 4px);
             height: min(recent-list.content-height + self.feedback-height + 4px, parent.height - 6px);
             private property <length> feedback-height: root.recent-message == "" ? 0px : 30px;
             private property <length> item-height: 34px;
@@ -964,8 +1004,8 @@ export component Player inherits Window {
             private property <int> scrolling-track: -1;
             private property <duration> hover-start;
             private property <duration> scroll-start;
-            background: #2b2b2b;
-            border-width: 1px; border-color: #555555;
+            background: Theme.menu-bg;
+            border-width: 1px; border-color: Theme.menu-border;
             opacity: root.menu-opacity;
             clip: true;
 
@@ -1001,7 +1041,7 @@ export component Player inherits Window {
                 content-height: max(1, root.recent-entries.length) * recent-panel.item-height;
                 if root.recent-entries.length == 0: Label {
                     x: 8px; y: 0px; height: recent-panel.item-height;
-                    color: #bbb; text: "履歴はありません";
+                    color: Theme.text-muted; text: I18n.player-recent-empty;
                 }
                 for entry[i] in root.recent-entries: Rectangle {
                     x: 0px; y: i * recent-panel.item-height;
@@ -1009,7 +1049,7 @@ export component Player inherits Window {
                     Rectangle {
                         x: 0px; y: 0px; width: recent-panel.delete-x - 2px; height: parent.height;
                         border-radius: 2px;
-                        background: recent-panel.hovered-track == i ? #3e3e3e : transparent;
+                        background: recent-panel.hovered-track == i ? Theme.menu-hover : transparent;
                         RecentTrackLabel {
                             x: 8px; y: 1px; width: parent.width - 12px; height: 17px;
                             text: entry.name;
@@ -1018,7 +1058,7 @@ export component Player inherits Window {
                         }
                         RecentTrackLabel {
                             x: 8px; y: 17px; width: parent.width - 12px; height: 15px;
-                            text-color: #b5b5b5; font-size: 10px; text: entry.path;
+                            text-color: Theme.text-muted; font-size: 10px; text: entry.path;
                             scroll: recent-panel.scrolling-track == i && recent-panel.hovered-track == i;
                             scroll-start: recent-panel.scroll-start;
                         }
@@ -1028,7 +1068,7 @@ export component Player inherits Window {
                         width: recent-panel.delete-size; height: recent-panel.delete-size;
                         border-radius: 2px;
                         background: recent-area.has-hover && recent-area.hover-row == i && recent-area.hover-delete
-                            ? #585858 : transparent;
+                            ? Theme.delete-hover : transparent;
                         Label { text: "×"; font-size: 15px; horizontal-alignment: center; }
                     }
                 }
@@ -1055,59 +1095,60 @@ export component Player inherits Window {
             }
             if recent-list.content-height > recent-list.height: Rectangle {
                 x: parent.width - 6px; y: recent-list.y; width: 3px; height: recent-list.height;
-                background: #393939; border-radius: 2px;
+                background: Theme.scroll-track; border-radius: 2px;
                 Rectangle {
                     width: parent.width;
                     height: max(10px, parent.height * recent-list.height / recent-list.content-height);
                     y: (parent.height - self.height) * clamp(-recent-list.content-y / (recent-list.content-height - recent-list.height), 0, 1);
-                    background: #838383; border-radius: 2px;
+                    background: Theme.scroll-thumb; border-radius: 2px;
                 }
             }
             if root.recent-message != "": Text {
                 x: 8px; y: parent.height - parent.feedback-height; width: parent.width - 16px;
                 height: parent.feedback-height; vertical-alignment: center; wrap: word-wrap;
-                font-size: 11px; color: #ffbf82; text: root.recent-message;
+                font-size: 11px; color: Theme.text-notice; text: root.recent-message;
             }
         }
     }
     private property <length> row-height: root.menu == 1 ? 24px : 26px;
 
+    // Numeric seek / waveform range modal
     Rectangle {
         visible: root.nav-open;
-        background: #00000099;
+        background: Theme.modal-scrim;
         TouchArea { scroll-event => { return accept; } }
         FocusScope {
             x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
-            width: 436px; height: 142px;
+            width: 468px; height: 142px;
             key-pressed(e) => {
                 if (e.text == Key.Escape) { root.close-nav(); return accept; }
                 return reject;
             }
             Rectangle {
-                background: #252525; border-width: 1px; border-color: #585858; border-radius: 4px;
+                background: Theme.modal-bg; border-width: 1px; border-color: Theme.modal-border; border-radius: 4px;
                 Label { x: 16px; y: 10px; height: 22px; font-size: 14px; font-weight: 600;
-                    text: root.nav-range ? "指定範囲を表示" : "指定時刻へ移動"; }
-                Label { x: 166px; y: 10px; width: 254px; height: 22px; horizontal-alignment: right;
-                    color: #bbb; text: "秒または曲全体の割合（例 12.5、25%）"; }
-                Label { x: 16px; y: 39px; height: 18px; text: root.nav-range ? "開始" : "移動先"; }
+                    text: root.nav-range ? I18n.nav-title-range : I18n.nav-title-goto; }
+                Label { x: 176px; y: 10px; width: 276px; height: 22px; horizontal-alignment: right;
+                    color: Theme.text-muted; text: I18n.nav-hint; }
+                Label { x: 16px; y: 39px; height: 18px; text: root.nav-range ? I18n.nav-label-start : I18n.nav-label-target; }
                 first-position := InputBox {
-                    x: 16px; y: 60px; width: root.nav-range ? 194px : 404px;
+                    x: 16px; y: 60px; width: root.nav-range ? 210px : 436px;
                     text <=> root.nav-from;
                     changed => { root.nav-error = ""; }
                     accepted => { if (root.nav-range) { last-position.focus(); } else { root.navigate(); } }
                 }
-                if root.nav-range: Label { x: 226px; y: 39px; height: 18px; text: "終了"; }
+                if root.nav-range: Label { x: 242px; y: 39px; height: 18px; text: I18n.nav-label-end; }
                 last-position := InputBox {
                     visible: root.nav-range;
-                    x: 226px; y: 60px; width: 194px;
+                    x: 242px; y: 60px; width: 210px;
                     text <=> root.nav-to;
                     changed => { root.nav-error = ""; }
                     accepted => { root.navigate(); }
                 }
-                Label { x: 16px; y: 101px; width: 240px; height: 28px; color: #ffabab; text: root.nav-error; }
-                Button { x: 260px; y: 101px; width: 82px; height: 28px; caption: "キャンセル"; hit => { root.close-nav(); } }
-                Button { x: 350px; y: 101px; width: 70px; height: 28px; border-width: 1px; border-color: #78b4ff;
-                    caption: root.nav-range ? "表示" : "移動"; hit => { root.navigate(); } }
+                Label { x: 16px; y: 101px; width: 264px; height: 28px; color: Theme.text-error; text: root.nav-error; }
+                Button { x: 286px; y: 101px; width: 84px; height: 28px; border-width: 1px; border-color: Theme.btn-border; caption: I18n.nav-cancel; hit => { root.close-nav(); } }
+                Button { x: 378px; y: 101px; width: 74px; height: 28px; border-width: 1px; border-color: Theme.accent-border;
+                    caption: root.nav-range ? I18n.nav-confirm-range : I18n.nav-confirm-goto; hit => { root.navigate(); } }
             }
         }
     }

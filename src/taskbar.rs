@@ -1,4 +1,4 @@
-use crate::Player;
+use crate::{I18n, Player};
 use slint::{
     ComponentHandle, Weak,
     winit_030::winit::{
@@ -30,11 +30,12 @@ use windows_core::{Result, w};
 const ACTIONS: [&str; 4] = ["play", "stop", "home", "mute"];
 const SUBCLASS_ID: usize = 1;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 struct Playback {
     ready: bool,
     playing: bool,
     muted: bool,
+    labels: [String; 4],
 }
 
 struct ComApartment;
@@ -72,7 +73,7 @@ impl Taskbar {
         if recreate {
             self.last = None;
         }
-        if self.last == Some(state) {
+        if self.last.as_ref() == Some(&state) {
             return Ok(());
         }
         let icons = [
@@ -89,20 +90,6 @@ impl Taskbar {
                 Symbol::Speaker
             })?,
         ];
-        let labels = [
-            if state.playing {
-                "一時停止"
-            } else {
-                "再生"
-            },
-            "停止",
-            "先頭へ戻る",
-            if state.muted {
-                "ミュート解除"
-            } else {
-                "ミュート"
-            },
-        ];
         let buttons: [_; ACTIONS.len()] = std::array::from_fn(|index| {
             let mut button = THUMBBUTTON {
                 dwMask: THB_ICON | THB_TOOLTIP | THB_FLAGS,
@@ -115,7 +102,11 @@ impl Taskbar {
                 },
                 ..Default::default()
             };
-            for (slot, ch) in button.szTip.iter_mut().zip(labels[index].encode_utf16()) {
+            for (slot, ch) in button
+                .szTip
+                .iter_mut()
+                .zip(state.labels[index].encode_utf16())
+            {
                 *slot = ch;
             }
             button
@@ -162,12 +153,30 @@ pub fn install(ui: &Player, window: &Window) {
             *taskbar = Taskbar::new().ok();
         }
         if let Some(taskbar) = taskbar.as_mut() {
+            let g = ui.global::<I18n>();
+            let playing = ui.get_playing();
+            let muted = ui.get_muted();
+            let labels = [
+                if playing {
+                    g.get_taskbar_pause().to_string()
+                } else {
+                    g.get_taskbar_play().to_string()
+                },
+                g.get_taskbar_stop().to_string(),
+                g.get_taskbar_home().to_string(),
+                if muted {
+                    g.get_taskbar_unmute().to_string()
+                } else {
+                    g.get_taskbar_mute().to_string()
+                },
+            ];
             let _ = taskbar.update(
                 hwnd,
                 Playback {
                     ready: ui.get_ready(),
-                    playing: ui.get_playing(),
-                    muted: ui.get_muted(),
+                    playing,
+                    muted,
+                    labels,
                 },
                 recreate,
             );

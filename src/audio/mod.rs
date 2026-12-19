@@ -2,7 +2,9 @@ pub mod decoder;
 mod output;
 mod resampler;
 
-pub use output::{DEFAULT_DEVICE, DeviceEntry, DeviceWatcher, list_devices, menu_entries};
+pub use output::{
+    DEFAULT_DEVICE, DeviceEntry, DeviceLabels, DeviceWatcher, list_devices, menu_entries,
+};
 
 use crate::playback::LoopRange;
 use decoder::{Info, Result, Source, Tags};

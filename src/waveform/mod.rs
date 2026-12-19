@@ -20,6 +20,7 @@ pub struct View {
     pub span: f64,
     pub width: usize,
     pub mini_height: usize,
+    pub light: bool,
 }
 
 impl Default for View {
@@ -29,6 +30,33 @@ impl Default for View {
             span: 1.,
             width: 800,
             mini_height: 16,
+            light: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Palette {
+    main_bg: Rgb8Pixel,
+    main_fg: Rgb8Pixel,
+    mini_bg: Rgb8Pixel,
+    mini_fg: Rgb8Pixel,
+}
+
+fn palette(light: bool) -> Palette {
+    if light {
+        Palette {
+            main_bg: Rgb8Pixel::new(227, 227, 227),
+            main_fg: Rgb8Pixel::new(59, 125, 184),
+            mini_bg: Rgb8Pixel::new(220, 220, 220),
+            mini_fg: Rgb8Pixel::new(136, 142, 150),
+        }
+    } else {
+        Palette {
+            main_bg: Rgb8Pixel::new(37, 37, 37),
+            main_fg: Rgb8Pixel::new(120, 180, 255),
+            mini_bg: Rgb8Pixel::new(60, 60, 60),
+            mini_fg: Rgb8Pixel::new(130, 136, 145),
         }
     }
 }
@@ -42,11 +70,11 @@ impl View {
         min_view_seconds: f64,
     ) -> std::result::Result<(), &'static str> {
         if !(0. ..=1.).contains(&start) || !(0. ..=1.).contains(&end) || end <= start {
-            return Err("終了は開始より後にしてください");
+            return Err("err.nav_end_before_start");
         }
         let min_span = Self::min_span(seconds, min_view_seconds);
         if end - start + f64::EPSILON < min_span {
-            return Err("設定の最小表示幅を下回っています");
+            return Err("err.nav_below_min_view");
         }
         self.set_bounds(start, end, min_span);
         Ok(())
@@ -327,7 +355,7 @@ pub fn analyze(
     let mut saved_cache = from_cache;
     let mut interval = Duration::from_millis(24);
     let mut last = Instant::now();
-    let mut last_mini = (0usize, 0usize);
+    let mut last_mini = (0usize, 0usize, false);
     loop {
         if !complete {
             if let Some(pcm) = source.next()? {
@@ -349,23 +377,24 @@ pub fn analyze(
             continue;
         }
         interval = Duration::from_millis(100);
-        let mini_dims = (view.width, view.mini_height.max(8));
-        let mini = if !complete || last_mini != mini_dims {
+        let colors = palette(view.light);
+        let mini_key = (view.width, view.mini_height.max(8), view.light);
+        let mini = if !complete || last_mini != mini_key {
             Some(render(
                 &overview.bars(View {
                     width: view.width,
                     ..Default::default()
                 }),
-                mini_dims.1,
-                Rgb8Pixel::new(60, 60, 60),
-                Rgb8Pixel::new(130, 136, 145),
+                mini_key.1,
+                colors.mini_bg,
+                colors.mini_fg,
                 false,
             ))
         } else {
             None
         };
         if complete {
-            last_mini = mini_dims;
+            last_mini = mini_key;
         }
         let bars = if complete
             && (view.span * (info.frames as f64 / overview.frames_per_peak as f64)
@@ -378,7 +407,7 @@ pub fn analyze(
                 None => {
                     let Some(new) = next else { return Ok(()) };
                     view = new;
-                    last_mini = (0, 0);
+                    last_mini = (0, 0, false);
                     continue;
                 }
             }
@@ -388,8 +417,8 @@ pub fn analyze(
         let main = render(
             &bars,
             56,
-            Rgb8Pixel::new(37, 37, 37),
-            Rgb8Pixel::new(120, 180, 255),
+            colors.main_bg,
+            colors.main_fg,
             complete && (view.span * info.frames as f64).round() <= info.rate as f64,
         );
         send(Images {
@@ -728,7 +757,7 @@ mod tests {
         tx.send(View::default()).unwrap();
         let mut hold = Some(tx);
         let mut third = Vec::new();
-        analyze(&wav_path, rx, Some(cfg), epoch, |img| {
+        analyze(&wav_path, rx, Some(cfg), epoch.clone(), |img| {
             if img.complete {
                 hold.take();
             }
@@ -737,6 +766,55 @@ mod tests {
         .unwrap();
         assert!(third.last().unwrap().complete);
         assert!(!third.last().unwrap().from_cache);
+
+        // 4th run: toggling view.light re-renders both main and minimap with light palette.
+        let (tx, rx) = mpsc::channel();
+        let dark_view = View {
+            width: 32,
+            mini_height: 12,
+            light: false,
+            ..Default::default()
+        };
+        let light_view = View {
+            light: true,
+            ..dark_view
+        };
+        tx.send(dark_view).unwrap();
+        let mut hold = Some(tx);
+        let mut themed = Vec::new();
+        analyze(&wav_path, rx, None, epoch, |img| {
+            if img.complete && themed.iter().all(|prev: &Images| !prev.view.light) {
+                if !img.view.light {
+                    if let Some(sender) = hold.as_ref() {
+                        let _ = sender.send(light_view);
+                    }
+                } else {
+                    hold.take();
+                }
+            } else if img.view.light {
+                hold.take();
+            }
+            themed.push(img);
+        })
+        .unwrap();
+        let dark_img = themed
+            .iter()
+            .find(|img| img.complete && !img.view.light)
+            .unwrap();
+        let light_img = themed
+            .iter()
+            .find(|img| img.complete && img.view.light)
+            .unwrap();
+        assert_eq!(dark_img.main.as_slice()[0], palette(false).main_bg);
+        assert_eq!(light_img.main.as_slice()[0], palette(true).main_bg);
+        assert_eq!(
+            dark_img.mini.as_ref().unwrap().as_slice()[0],
+            palette(false).mini_bg
+        );
+        assert_eq!(
+            light_img.mini.as_ref().unwrap().as_slice()[0],
+            palette(true).mini_bg
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

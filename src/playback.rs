@@ -87,11 +87,9 @@ pub fn position_fraction(input: &str, seconds: f64) -> Result<f64, &'static str>
         Some(value) => (value.trim_end(), 100.),
         None => (input, seconds),
     };
-    let value = number
-        .parse::<f64>()
-        .map_err(|_| "秒または % で入力してください")?;
+    let value = number.parse::<f64>().map_err(|_| "err.nav_invalid_input")?;
     if !seconds.is_finite() || seconds <= 0. || !(0. ..=limit).contains(&value) {
-        return Err("曲の範囲内で指定してください");
+        return Err("err.nav_out_of_range");
     }
     Ok(value / limit)
 }

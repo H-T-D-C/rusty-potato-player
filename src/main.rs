@@ -4,6 +4,7 @@ mod app;
 mod audio;
 mod dialog;
 mod hotkeys;
+mod i18n;
 mod logger;
 mod playback;
 mod recent;

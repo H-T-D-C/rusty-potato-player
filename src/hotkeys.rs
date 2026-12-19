@@ -2,43 +2,54 @@ use slint::platform::Key;
 
 pub struct Action {
     pub id: &'static str,
-    pub label: &'static str,
     pub default: &'static str,
 }
 
 macro_rules! actions {
-    ($($id:literal, $label:literal, $default:literal);+ $(;)?) => {
-        pub const ACTIONS: &[Action] = &[$(Action { id: $id, label: $label, default: $default }),+];
+    ($($id:literal, $default:literal);+ $(;)?) => {
+        pub const ACTIONS: &[Action] = &[$(Action { id: $id, default: $default }),+];
     };
 }
 
 actions! {
-    "open", "ファイルを開く", "Ctrl+O";
-    "play", "再生／一時停止", "Space";
-    "stop", "停止", "End";
-    "home", "先頭へ戻る", "Home";
-    "back", "戻る", "Left";
-    "forward", "進む", "Right";
-    "nudge-back", "微調整で戻る", "Comma";
-    "nudge-forward", "微調整で進む", "Period";
-    "goto", "指定時刻へ移動", "Ctrl+G";
-    "louder", "音量を上げる", "Up";
-    "quieter", "音量を下げる", "Down";
-    "mute", "ミュート切替", "M";
-    "faster", "速度を上げる", "D";
-    "slower", "速度を下げる", "A";
-    "normal", "等速に戻す", "S";
-    "loop", "ループ切替", "L";
-    "loop-a", "始点 A を設定", "I";
-    "loop-b", "終点 B を設定", "O";
-    "loop-clear", "ループ解除", "X";
-    "waves", "波形を表示／非表示", "W";
-    "zoom-in", "波形を拡大", "Ctrl+Plus / Ctrl+Equals / Ctrl+Semicolon / Ctrl+WheelUp";
-    "zoom-out", "波形を縮小", "Ctrl+Minus / Ctrl+WheelDown";
-    "full", "曲全体を表示", "Ctrl+0";
-    "range", "指定範囲を表示", "Ctrl+R";
-    "left", "波形を左へスクロール", "WheelUp";
-    "right", "波形を右へスクロール", "WheelDown";
+    "open", "Ctrl+O";
+    "play", "Space";
+    "stop", "End";
+    "home", "Home";
+    "back", "Left";
+    "forward", "Right";
+    "nudge-back", "Comma";
+    "nudge-forward", "Period";
+    "goto", "Ctrl+G";
+    "louder", "Up";
+    "quieter", "Down";
+    "mute", "M";
+    "faster", "D";
+    "slower", "A";
+    "normal", "S";
+    "loop", "L";
+    "loop-a", "I";
+    "loop-b", "O";
+    "loop-clear", "X";
+    "waves", "W";
+    "zoom-in", "Ctrl+Plus / Ctrl+Equals / Ctrl+Semicolon / Ctrl+WheelUp";
+    "zoom-out", "Ctrl+Minus / Ctrl+WheelDown";
+    "full", "Ctrl+0";
+    "range", "Ctrl+R";
+    "left", "WheelUp";
+    "right", "WheelDown";
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum HotkeyError {
+    Invalid {
+        action_id: &'static str,
+    },
+    Conflict {
+        first_id: &'static str,
+        second_id: &'static str,
+        binding: String,
+    },
 }
 
 pub const CTRL: u8 = 1;
@@ -209,7 +220,7 @@ impl Default for Hotkeys {
 }
 
 impl Hotkeys {
-    pub fn parse(mut text: Vec<String>) -> Result<Self, String> {
+    pub fn parse(mut text: Vec<String>) -> Result<Self, HotkeyError> {
         assert_eq!(text.len(), ACTIONS.len());
         let mut bindings = Vec::<(Binding, usize)>::new();
         for (index, value) in text.iter_mut().enumerate() {
@@ -219,16 +230,16 @@ impl Hotkeys {
                 continue;
             }
             for part in value.split('/') {
-                let binding = Binding::parse(part)
-                    .ok_or_else(|| format!("{} の割り当てを確認してください", action.label))?;
+                let binding = Binding::parse(part).ok_or(HotkeyError::Invalid {
+                    action_id: action.id,
+                })?;
                 if let Some((_, other)) = bindings.iter().find(|(existing, _)| *existing == binding)
                 {
-                    return Err(format!(
-                        "{} と {} で {} が重複しています",
-                        ACTIONS[*other].label,
-                        action.label,
-                        part.trim()
-                    ));
+                    return Err(HotkeyError::Conflict {
+                        first_id: ACTIONS[*other].id,
+                        second_id: action.id,
+                        binding: part.trim().to_owned(),
+                    });
                 }
                 bindings.push((binding, index));
             }
@@ -321,6 +332,13 @@ mod tests {
         values[1] = "o+ctrl".into();
         assert!(Hotkeys::parse(values.clone()).is_err());
         values[1] = "ctrl+o".into();
-        assert!(Hotkeys::parse(values).unwrap_err().contains("重複"));
+        assert!(matches!(
+            Hotkeys::parse(values),
+            Err(HotkeyError::Conflict {
+                first_id: "open",
+                second_id: "play",
+                ..
+            })
+        ));
     }
 }
