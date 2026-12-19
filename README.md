@@ -1,41 +1,74 @@
 # Rusty Potato Player
 
-Rusty Potato Player is a lightweight, portable music player for Windows x64. This Rust and Slint rewrite of [PotatoMusicPlayer](https://github.com/H-T-D-C/PotatoMusicPlayer) is designed for close listening to one track at a time.
+**English** | [日本語](README.ja.md)
 
-The prototype plays local WAV (PCM), MP3, FLAC, and Ogg Vorbis files in mono or stereo. It supports waveform zoom, seeking, single-track repeat, A–B looping, and playback from 0.25× to 2× with a corresponding change in pitch.
+[![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-dark.svg)](https://slint.dev)
 
-The player shows the file name with extension, or the metadata title when present (in which case the uppercase file extension is shown in the details line alongside artist, bitrate, sample rate, and channel count). New waveform caches store the average audio bitrate after the first full scan. Older caches still load without a bitrate. Opening a track with the waveform hidden skips the scan.
+Rusty Potato Player (`v1.4.0`) is a lightweight, portable Windows x64 music player built with Rust and Slint. As the successor to [PotatoMusicPlayer](https://github.com/H-T-D-C/PotatoMusicPlayer) (`v1.3.0-beta`, WPF / LibVLC), it is designed for close listening to one track at a time with fast startup, low memory usage, and smooth zoomed waveform navigation.
 
-## Run on Windows
+## Highlights
 
-With the Rust MSVC toolchain and Visual Studio C++ Build Tools installed, run `cargo run --release`. Drop a track onto the player, choose **ファイル → 開く** (Ctrl+O), or pass a file path at launch. If you drop multiple files, the player opens the first one with a supported extension.
+- **Local Audio Playback**: WAV (PCM), MP3, FLAC, and Ogg Vorbis (mono / stereo), with metadata title/artist display, average audio bitrate, sample rate, and channel info.
+- **Interactive Waveform & Minimap**: Left-flow playback, playhead-anchored zooming (keeps the playhead at 1/4 from the left), minimap resize handles and frame panning, seconds / percentage range toggle, compact waveform-hidden mode, and selective `.wfp` overview caching (default: saves scans taking 1.0 s or longer, up to 3 MiB).
+- **Precision Listening Controls**: 0.25×–2.0× playback speed (with pitch shift via Sinc 256 + Linear resampling), single-track repeat with configurable restart wait time (0–60 s), A–B range looping, and numeric seek / waveform range dialogs (seconds or `%`).
+- **Windows Integration & Portability**: Single standalone `.exe` with portable `data/` storage (`settings.toml`, `recent.toml`, optional debug logs, waveform cache), automatic Windows default output tracking and preferred-device reconnection, taskbar thumbnail controls, always-on-top, window size lock, fullscreen, light / dark / system theme (live OS sync), and customizable hotkeys.
+- **Extensible Localization (TOML)**: Built-in `ja_jp` and `en_us` (follows the OS display language by default). Place additional `<locale>.toml` files in `data/lang/` next to the executable to add or override languages.
+
+## Performance vs. WPF `1.3.0-beta`
+
+Compared with the previous WPF / LibVLC release (`1.3.0-beta`) under identical conditions on the same machine, the Rust rewrite achieves:
+
+- **Responsiveness**: Empty startup **~11× faster** (`733.98 ms → 65.22 ms`, **-91.1%**) and graceful exit **-88.2%** (`163.74 ms → 19.24 ms`).
+- **Memory**: 60 s playback Private Working Set **~20× lower** (`103.76 MiB → 5.08 MiB`, **-95.1%**); 1-hour MP3 analysis peak **-96.6%** (`158.63 MiB → 5.36 MiB`).
+- **CPU & Footprint**: 60 s playback CPU usage **~26× lower** (`4.44% → 0.17%`, **-4.27 pt**; idle `0.00%`), and portable ZIP / extracted size **-95.9%** (`186.77 / 424.27 MiB → 7.74 / 17.20 MiB`).
+
+Measured on Windows 11 10.0.26300, Ryzen 7 7840HS (16 logical CPUs), 96 DPI, visible `900 × 230` window, left-flow, waveform & minimap on (10 alternating pairs for 3-min MP3 / 3 pairs for 1-hour MP3 / 60 s sustained runs, Rust measured at pre-release commit `cc24867`). Full conditions and per-trial data are in [docs/performance.md](docs/performance.md) and [docs/reference/benchmark-wpf-vs-rust-20261219.csv](docs/reference/benchmark-wpf-vs-rust-20261219.csv).
+
+| Metric (median) | WPF `1.3.0-beta` | Rust (`cc24867`) | Change |
+| --- | ---: | ---: | ---: |
+| Portable ZIP / Extracted size | 186.77 / 424.27 MiB | 7.74 / 17.20 MiB | -95.9% / -95.9% |
+| Empty startup to responsive window | 733.98 ms | 65.22 ms | -91.1% |
+| 60 s idle CPU / Private Working Set | 0.0277% / 88.66 MiB | 0.0000% / 3.83 MiB | -0.0277 pt / -95.7% |
+| 60 s playback CPU / Private Working Set | 4.4384% / 103.76 MiB | 0.1676% / 5.08 MiB | -4.2708 pt / -95.1% |
+| 1-hour MP3 scan completion / peak Private WS | 5,463.52 ms / 158.63 MiB | 2,132.93 ms / 5.36 MiB | -61.0% / -96.6% |
+| Graceful exit time | 163.74 ms | 19.24 ms | -88.2% |
+
+## Usage & Default Shortcuts
+
+Extract the portable ZIP anywhere and run `rusty-potato-player.exe`. Open a track via **File → Open…** (`Ctrl+O`), drag and drop onto the window, **File → Recent Tracks**, or pass a file path as a command-line argument.
+
+| Control | Default Action |
+| --- | --- |
+| `Space`, `Home`, `End` | Play / pause, return to start, stop |
+| `Left` / `Right`, `,` / `.` | Skip by 5 s / nudge by 0.1 s |
+| `A` / `D`, `S` | Slow down / speed up, reset to 1.00× |
+| `Up` / `Down`, `M` | Volume up / down, toggle mute |
+| `Ctrl+G` | Go to time (seconds or `%`, e.g. `12.5` or `25%`) |
+| `Ctrl+R` | Show waveform range without seeking |
+| `Ctrl` + wheel / `Ctrl` + `+`, `-`, `0` | Zoom keeping playhead at 1/4 from left / show full track |
+| Drag minimap handles / frame | Resize or pan visible range (drag outside frame to seek) |
+| `Shift` + drag on main waveform | Set an A–B loop in either direction |
+| `I`, `O`, `L`, `X` | Set A, set B, toggle loop (A–B or track), clear loop |
+| `W` | Toggle waveform display and compact window height |
+
+All shortcuts can be customized under **File → Settings… → Hotkeys**. Preferences are stored in `data/settings.toml` next to the executable while preserving comments. When updating to a new release, replace `rusty-potato-player.exe` without overwriting your `data/` folder.
+
+## Build from Source
+
+Requires Windows x64 with the Rust MSVC toolchain and Visual Studio C++ Build Tools:
 
 ```powershell
+cargo build --release
 cargo run --release -- "C:\Music\track.flac"
 ```
 
-| Control | Action |
-| --- | --- |
-| Space, Home, End | Play or pause, return to start, stop |
-| Left / Right, `,` / `.` | Seek by 5 seconds / nudge by 0.1 seconds |
-| A / D, S | Decrease or increase speed, reset to 1× |
-| Up / Down, M | Adjust volume, toggle mute |
-| Ctrl+G | Seek by seconds or percentage of the full track (e.g. `12.5` or `25%`), respecting A–B limits |
-| Ctrl+R | Show a waveform interval without seeking. Enter each endpoint in seconds or percent. Press Esc to cancel |
-| Ctrl + wheel / Ctrl + `+`, `-`, `0` | Zoom keeping the playhead at 1/4 from the left / reset to full track |
-| Drag minimap handles / frame | Resize or pan the visible range (drag outside the frame to seek) |
-| Shift + drag on the main waveform | Set an A–B loop in either direction |
-| I, O | Mark A at the current position, then mark B and return to A |
-| L | Toggle the marked loop, or single-track repeat if no range is set |
-| X | Clear loop markers and turn repeat off |
-| W | Toggle the waveform and compact window height |
+## Documentation
 
-Loop controls are also available under **再生 → ループ設定**. While an A–B loop is active, seeks stay between A and the last frame before B. Home returns to A and End stops there. Opening a different file clears the range.
+Design notes and benchmark records (in Japanese):
+- [Migration Plan](PLAN.md)
+- [Architecture](docs/architecture.md) · [UI Spec](docs/ui.md) · [Settings](docs/settings.md)
+- [Performance Comparison](docs/performance.md) · [Resampling Benchmark](docs/resampling.md)
 
-The file picker skips adding tracks to Windows Recent Items, and **ファイル** also offers **ファイルの場所を開く** (Explorer) and **ターミナルで開く** for the loaded track. Top-bar menus open with a 0.2 s hover fade-in (60 ms hidden + 140 ms ramp, non-interactive until complete and canceled if the pointer leaves early, or immediate on click), switch instantly while active, expand submenus (**再生 → ループ設定**, **表示 → 波形 / モード**, **その他 → 出力機器**) side by side on hover, and fade out over 0.5 s when the pointer leaves (restoring immediately if re-entered). Clicking the visible range label below the minimap switches between seconds and percentage and persists the choice across restarts. Window controls under **表示** include always on top, lock window size, waveform visibility/zoom, light/dark/system theme switching (automatically following Windows theme changes when set to **システム**), and fullscreen (`Esc` to exit), alongside 8-way window resizing and minimize/maximize/close title-bar buttons. Choose an output device under **その他 → 出力機器**, or open **ファイル → 設定…** to configure startup restore options, output device, seek/volume/speed steps, waveform zoom/minimap layout, selective `.wfp` waveform caching (default: scans taking at least 1.0 second, up to 3 MiB, oldest evicted first, with usage display and manual clear), optional timing logs (`data/logs/`), and shortcuts to open the portable `data/` folder or `settings.toml`. The default output follows Windows default changes and reconnections, and a disconnected preferred device falls back to the Windows default and automatically restores when reconnected. Preferences are saved in `data/settings.toml` next to the executable while preserving comments.
+## License
 
-The shortcuts above are defaults. Open **ファイル → 設定… → ホットキー**, click a binding box, and press a key combination or scroll over the box to record a replacement. Press Esc to cancel recording. Use **初期化** to restore the row's defaults or **クリア** to remove its bindings.
-
-Use the **File → Recent Tracks** (**ファイル → 最近再生した曲**) submenu to reopen or remove an individual track. Under **Settings → General**, you can switch the UI language (built-in `ja_jp` and `en_us`, following the OS language by default, or drop additional `<locale>.toml` files into `data/lang/` next to the executable), choose the theme, clear the history, and change its limit (50 tracks by default). Under **Settings → Audio & Playback**, you can also set a wait time (0–60 s) before restarting a single-track loop. Windows taskbar thumbnails provide play/pause, stop, return to start, and mute controls.
-
-See the [design notes in Japanese](PLAN.md) and [resampling benchmark results](docs/resampling.md).
+Licensed under the [MIT License](LICENSE). Third-party notices—including Slint (used under the Slint Royalty-free Desktop, Mobile, and Web Applications License v2.0) and Symphonia (MPL-2.0)—are listed in [THIRD_PARTY_LICENSES.txt](THIRD_PARTY_LICENSES.txt).

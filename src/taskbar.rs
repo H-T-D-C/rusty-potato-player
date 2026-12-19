@@ -8,7 +8,7 @@ use slint::{
 };
 use std::cell::RefCell;
 use windows::Win32::{
-    Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+    Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM},
     System::Com::{
         CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
         CoUninitialize,
@@ -20,8 +20,9 @@ use windows::Win32::{
             TaskbarList,
         },
         WindowsAndMessaging::{
-            CreateIconFromResourceEx, DestroyIcon, HICON, IMAGE_FLAGS, RegisterWindowMessageW,
-            WM_COMMAND, WM_NCDESTROY,
+            CreateIconFromResourceEx, DestroyIcon, HICON, IMAGE_FLAGS, IsZoomed,
+            RegisterWindowMessageW, SWP_NOACTIVATE, SWP_NOZORDER, SetWindowPos, WM_COMMAND,
+            WM_DPICHANGED, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_NCDESTROY,
         },
     },
 };
@@ -29,6 +30,7 @@ use windows_core::{Result, w};
 
 const ACTIONS: [&str; 4] = ["play", "stop", "home", "mute"];
 const SUBCLASS_ID: usize = 1;
+const DPI_SUBCLASS_ID: usize = 2;
 
 #[derive(Clone, PartialEq, Eq)]
 struct Playback {
@@ -230,6 +232,102 @@ unsafe extern "system" fn window_proc(
     }
 }
 
+struct DpiFix {
+    in_size_move: bool,
+    depth: u32,
+}
+
+fn should_apply_suggested_rect(
+    width: i32,
+    height: i32,
+    in_size_move: bool,
+    maximized: bool,
+) -> bool {
+    width > 0 && height > 0 && (in_size_move || !maximized)
+}
+
+/// Work around winit 0.30.x's WM_DPICHANGED nudge loop pulling windows back to
+/// the monitor boundary on mixed-DPI displays by applying Windows' suggested rect.
+pub fn install_dpi_fix(window: &Window) {
+    let Ok(handle) = window.window_handle() else {
+        return;
+    };
+    let RawWindowHandle::Win32(handle) = handle.as_raw() else {
+        return;
+    };
+    let hwnd = HWND(handle.hwnd.get() as _);
+    let state = Box::into_raw(Box::new(DpiFix {
+        in_size_move: false,
+        depth: 0,
+    }));
+    unsafe {
+        if !SetWindowSubclass(hwnd, Some(dpi_window_proc), DPI_SUBCLASS_ID, state as usize)
+            .as_bool()
+        {
+            drop(Box::from_raw(state));
+        }
+    }
+}
+
+unsafe extern "system" fn dpi_window_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _: usize,
+    data: usize,
+) -> LRESULT {
+    let state = data as *mut DpiFix;
+    unsafe {
+        match message {
+            WM_NCDESTROY => {
+                let _ = RemoveWindowSubclass(hwnd, Some(dpi_window_proc), DPI_SUBCLASS_ID);
+                drop(Box::from_raw(state));
+                DefSubclassProc(hwnd, message, wparam, lparam)
+            }
+            WM_ENTERSIZEMOVE => {
+                (*state).in_size_move = true;
+                DefSubclassProc(hwnd, message, wparam, lparam)
+            }
+            WM_EXITSIZEMOVE => {
+                (*state).in_size_move = false;
+                DefSubclassProc(hwnd, message, wparam, lparam)
+            }
+            WM_DPICHANGED => {
+                if (*state).depth > 0 {
+                    // Swallow nested WM_DPICHANGED triggered by winit's intermediate SetWindowPos.
+                    return LRESULT(0);
+                }
+                let suggested = (lparam.0 != 0).then(|| *(lparam.0 as *const RECT));
+                let apply = suggested.filter(|r| {
+                    should_apply_suggested_rect(
+                        r.right - r.left,
+                        r.bottom - r.top,
+                        (*state).in_size_move,
+                        IsZoomed(hwnd).as_bool(),
+                    )
+                });
+                (*state).depth += 1;
+                let res = DefSubclassProc(hwnd, message, wparam, lparam);
+                if let Some(rect) = apply {
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        rect.left,
+                        rect.top,
+                        rect.right - rect.left,
+                        rect.bottom - rect.top,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                }
+                (*state).depth -= 1;
+                res
+            }
+            _ => DefSubclassProc(hwnd, message, wparam, lparam),
+        }
+    }
+}
+
 struct Icon(HICON);
 
 impl Drop for Icon {
@@ -330,6 +428,16 @@ mod tests {
             toolbar_action(WM_COMMAND, ((THBN_CLICKED as usize) << 16) | 4),
             None
         );
+    }
+
+    #[test]
+    fn suggested_dpi_rect_applies_during_drag_and_normal_moves_only() {
+        assert!(should_apply_suggested_rect(1125, 288, true, false));
+        assert!(should_apply_suggested_rect(1125, 288, true, true));
+        assert!(should_apply_suggested_rect(900, 230, false, false));
+        assert!(!should_apply_suggested_rect(900, 230, false, true));
+        assert!(!should_apply_suggested_rect(0, 230, true, false));
+        assert!(!should_apply_suggested_rect(900, -1, true, false));
     }
 
     #[test]
