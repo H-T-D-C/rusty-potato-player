@@ -1087,6 +1087,11 @@ impl App {
         }
     }
 
+    fn spawn_worker(&mut self, task: impl FnOnce() + Send + 'static) {
+        self.workers.retain(|t| !t.is_finished());
+        self.workers.push(thread::spawn(task));
+    }
+
     fn start_normalization(&mut self, ui: &Player) {
         let generation = self.normalization_id.clone();
         let id = generation.fetch_add(1, Ordering::Relaxed) + 1;
@@ -1094,15 +1099,14 @@ impl App {
         let weak = ui.as_weak();
         let updates = self.updates.clone();
         let track = self.track;
-        self.workers.retain(|t| !t.is_finished());
-        self.workers.push(thread::spawn(move || {
+        self.spawn_worker(move || {
             let cancelled = || generation.load(Ordering::Relaxed) != id;
             if let Some(gain) = audio::normalize::analyze(&path, cancelled)
                 && !cancelled()
             {
                 notify(&weak, &updates, Update::Normalized(track, id, gain));
             }
-        }));
+        });
     }
 
     fn open(&mut self, ui: &Player, path: PathBuf, origin: &'static str) {
@@ -1114,7 +1118,6 @@ impl App {
         self.device_fallback = false;
         self.audio = None;
         self.clear_wave(ui);
-        self.workers.retain(|t| !t.is_finished());
         self.track += 1;
         self.mark(origin, self.opened);
         self.info = None;
@@ -1165,7 +1168,7 @@ impl App {
         let device = self.preferred_device.clone();
         self.ensure_device_watcher(ui);
         let weak = ui.as_weak();
-        self.workers.push(thread::spawn(move || {
+        self.spawn_worker(move || {
             let cached = if normalize {
                 audio::normalize::cached(&path)
             } else {
@@ -1174,7 +1177,7 @@ impl App {
             audio::play(&path, rx, gain, speed, &device, cached, |msg| {
                 notify(&weak, &updates, Update::Player(id, msg, Instant::now()))
             });
-        }));
+        });
     }
 
     fn clear_wave(&mut self, ui: &Player) {
@@ -1201,7 +1204,7 @@ impl App {
         let (tx, rx) = mpsc::channel();
         self.wave = Some(tx);
         self.refresh(ui);
-        self.workers.push(thread::spawn(move || {
+        self.spawn_worker(move || {
             if waveform::analyze(&path, rx, cache_config, cache_epoch, |images| {
                 notify(&weak, &updates, Update::Wave(id, images, Instant::now()))
             })
@@ -1209,7 +1212,7 @@ impl App {
             {
                 notify(&weak, &updates, Update::WaveError(id));
             }
-        }));
+        });
     }
 
     fn refresh(&mut self, ui: &Player) {
@@ -1791,8 +1794,8 @@ impl App {
             return;
         };
         let launched = process::Command::new("wt.exe")
-            .arg("-d")
-            .arg(dir)
+            .current_dir(dir)
+            .args(["-d", "."])
             .spawn()
             .or_else(|_| {
                 process::Command::new("powershell.exe")

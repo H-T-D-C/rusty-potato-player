@@ -164,6 +164,7 @@ pub fn light_background(palette: &CustomTheme) -> bool {
 
 fn update_preview(win: &SettingsWindow) {
     let model = win.get_color_rows();
+    let light = win.get_color_base_light();
     let colors = [
         "window_bg",
         "text_primary",
@@ -173,8 +174,12 @@ fn update_preview(win: &SettingsWindow) {
         "loop_fill",
     ]
     .map(|key| {
-        let i = COLORS.iter().position(|spec| spec.key == key).unwrap();
-        model.row_data(i).unwrap().swatch
+        COLORS
+            .iter()
+            .position(|spec| spec.key == key)
+            .and_then(|i| model.row_data(i))
+            .map(|row| row.swatch)
+            .unwrap_or_else(|| color(spec(key).base(light)))
     });
     let a = luminance(colors[0]);
     let b = luminance(colors[1]);

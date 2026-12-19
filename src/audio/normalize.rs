@@ -3,8 +3,11 @@ use ebur128::{Channel, EbuR128, Mode};
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     time::UNIX_EPOCH,
 };
+
+static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Copy, Debug)]
 struct Measurement {
@@ -37,9 +40,8 @@ fn finish(mut meter: EbuR128) -> Option<Measurement> {
     // Read integrated loudness before draining the true-peak interpolator.
     // Its 48 taps require up to 24 input frames at 2x oversampling.
     let lufs = meter.loudness_global().ok()?;
-    meter
-        .add_frames_f32(&[0.; 48][..24 * meter.channels() as usize])
-        .ok()?;
+    let drain = vec![0.; 24 * meter.channels() as usize];
+    meter.add_frames_f32(&drain).ok()?;
 
     let mut peak = 0f64;
     for ch in 0..meter.channels() {
@@ -99,13 +101,24 @@ pub fn analyze(path: &Path, cancelled: impl Fn() -> bool) -> Option<f32> {
     if cancelled() || cache_slot(path) != slot {
         return None;
     }
-    if let Some((file, key)) = slot
-        && let Some(dir) = file.parent()
-        && fs::create_dir_all(dir).is_ok()
-    {
-        let _ = fs::write(file, format!("{key} {} {}", result.lufs, result.peak_db));
+    if let Some((file, key)) = slot {
+        write_cache(&file, &format!("{key} {} {}", result.lufs, result.peak_db));
     }
     Some(gain)
+}
+
+fn write_cache(file: &Path, content: &str) {
+    let Some(dir) = file.parent() else {
+        return;
+    };
+    if fs::create_dir_all(dir).is_err() {
+        return;
+    }
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = file.with_extension(format!("{}.{seq}.tmp", std::process::id()));
+    if fs::write(&tmp, content).is_err() || fs::rename(&tmp, file).is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
 }
 
 fn measure(path: &Path, cancelled: impl Fn() -> bool) -> Option<Measurement> {

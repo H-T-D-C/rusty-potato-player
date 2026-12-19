@@ -29,10 +29,9 @@ impl Recent {
                 if paths.len() == MAX_LIMIT as usize {
                     break;
                 }
-                let text = entry
-                    .as_str()
-                    .filter(|value| !value.is_empty())
-                    .ok_or_else(|| io::Error::other("Invalid recent path"))?;
+                let Some(text) = entry.as_str().filter(|value| !value.is_empty()) else {
+                    continue;
+                };
                 let path = Path::new(text);
                 let path = if path.is_absolute() {
                     path.to_owned()
@@ -146,6 +145,20 @@ mod tests {
         assert!(Recent::load_from(file.clone()).unwrap().paths()[0].ends_with("music/曲52.mp3"));
         loaded.clear().unwrap();
         assert!(Recent::load_from(file).unwrap().paths().is_empty());
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn invalid_entries_in_recent_list_are_skipped() {
+        let base = std::env::temp_dir().join(format!("rpp-recent-skip-{}", std::process::id()));
+        let file = base.join("data/recent.toml");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let content = "paths = [\"\", 123, \"music/a.mp3\", true, \"music/b.flac\"]\n";
+        std::fs::write(&file, content).unwrap();
+        let loaded = Recent::load_from(file).unwrap();
+        assert_eq!(loaded.paths().len(), 2);
+        assert!(loaded.paths()[0].ends_with("music/a.mp3"));
+        assert!(loaded.paths()[1].ends_with("music/b.flac"));
         let _ = std::fs::remove_dir_all(base);
     }
 }
