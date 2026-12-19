@@ -34,6 +34,35 @@ impl Default for View {
 }
 
 impl View {
+    pub fn set_interval(
+        &mut self,
+        start: f64,
+        end: f64,
+        seconds: f64,
+        min_view_seconds: f64,
+    ) -> std::result::Result<(), &'static str> {
+        if !(0. ..=1.).contains(&start) || !(0. ..=1.).contains(&end) || end <= start {
+            return Err("終了は開始より後にしてください");
+        }
+        let min_span = Self::min_span(seconds, min_view_seconds);
+        if end - start + f64::EPSILON < min_span {
+            return Err("設定の最小表示幅を下回っています");
+        }
+        self.set_bounds(start, end, min_span);
+        Ok(())
+    }
+
+    pub fn show_full(&mut self) {
+        self.start = 0.;
+        self.span = 1.;
+    }
+
+    fn set_bounds(&mut self, start: f64, end: f64, min_span: f64) {
+        // At the right edge 1 - (1 - min_span) can round below min_span.
+        self.span = (end - start).clamp(min_span, 1.);
+        self.start = start.clamp(0., 1. - self.span);
+    }
+
     fn min_span(seconds: f64, min_view_seconds: f64) -> f64 {
         if seconds.is_finite()
             && seconds > 0.
@@ -87,8 +116,7 @@ impl View {
         let min_span = Self::min_span(seconds, min_view_seconds);
         let end = (anchor_start + anchor_span).clamp(min_span, 1.);
         let start = (anchor_start + delta).clamp(0., (end - min_span).max(0.));
-        self.start = start;
-        self.span = (end - start).clamp(min_span, 1. - start);
+        self.set_bounds(start, end, min_span);
     }
 
     pub fn resize_right_from(
@@ -102,8 +130,7 @@ impl View {
         let min_span = Self::min_span(seconds, min_view_seconds);
         let start = anchor_start.clamp(0., (1. - min_span).max(0.));
         let end = (anchor_start + anchor_span + delta).clamp((start + min_span).min(1.), 1.);
-        self.start = start;
-        self.span = (end - start).clamp(min_span, 1. - start);
+        self.set_bounds(start, end, min_span);
     }
 
     pub fn follow(&mut self, position: f64) {
@@ -284,11 +311,15 @@ pub fn analyze(
     let start_epoch = cache_epoch.load(Ordering::Acquire);
     let mut source = Source::open(path, None)?;
     let info = source.info;
+    let mut kbps = None;
     let (mut overview, mut complete, from_cache) = match cache_config
         .as_ref()
         .and_then(|cfg| cache::load(cfg, path, info.frames, info.rate))
     {
-        Some(cached) => (Overview::from_cached(cached), true, true),
+        Some(cached) => {
+            kbps = cached.kbps;
+            (Overview::from_cached(cached), true, true)
+        }
         None => (Overview::new(info.frames), false, false),
     };
     let scan_start = Instant::now();
@@ -297,7 +328,6 @@ pub fn analyze(
     let mut interval = Duration::from_millis(24);
     let mut last = Instant::now();
     let mut last_mini = (0usize, 0usize);
-    let mut kbps = None;
     loop {
         if !complete {
             if let Some(pcm) = source.next()? {
@@ -375,6 +405,7 @@ pub fn analyze(
             saved_cache = true;
             if let (Some(cfg), Some(elapsed)) = (&cache_config, scan_elapsed) {
                 let snapshot = CachedOverview {
+                    kbps,
                     total_frames: info.frames,
                     sample_rate: info.rate,
                     frames_per_peak: overview.frames_per_peak,
@@ -393,7 +424,47 @@ pub fn analyze(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn numeric_interval_validates_before_changing_view() {
+        let mut view = View::default();
+        view.set_interval(0.2, 0.4, 100., 1.).unwrap();
+        assert_eq!((view.start, view.span), (0.2, 0.2));
+        let before = view;
+        for (start, end) in [(0.4, 0.2), (0.3, 0.3), (0.4, 0.409), (0.5, 1.1)] {
+            assert!(view.set_interval(start, end, 100., 1.).is_err());
+            assert_eq!(view, before);
+        }
+        view.set_interval(0.8, 1., 100., 20.).unwrap();
+        assert_eq!(view.span, 0.2);
+        view.set_interval(0., 1., 0.2, 1.).unwrap();
+        assert_eq!(view.span, 1.);
+    }
     use super::*;
+    #[test]
+    fn full_track_after_subsecond_zoom() {
+        for min_view in [1., 0.5, 0.05] {
+            let mut view = View::default();
+            view.zoom_at(0., 0.4, 0.25, 100., min_view);
+            view.show_full();
+            assert_eq!(view, View::default());
+        }
+    }
+
+    #[test]
+    fn minimap_minimum_at_track_end() {
+        for seconds in [10., 60., 100., 180., 240., 3600.] {
+            for min in [1., 0.05] {
+                let mut view = View::default();
+                view.resize_left_from(0., 1., 1., seconds, min);
+                assert!((view.span * seconds - min).abs() < 0.0001);
+                assert!((view.start + view.span - 1.).abs() * seconds < 0.0001);
+                view.resize_right_from(view.start, view.span, -0.2, seconds, min);
+                assert!((view.span * seconds - min).abs() < 0.0001);
+                assert!((view.start + view.span - 1.).abs() * seconds < 0.0001);
+            }
+        }
+    }
+
     #[test]
     fn partial_packets_preserve_both_channels_and_the_last_peak() {
         let mut overview = Overview::new(131_073);
@@ -647,6 +718,8 @@ mod tests {
         assert_eq!(second.len(), 1);
         assert!(second[0].complete);
         assert!(second[0].from_cache);
+        assert_eq!(first.last().unwrap().kbps, Some(768));
+        assert_eq!(second[0].kbps, first.last().unwrap().kbps);
 
         // 3rd run with corrupted cache: falls back cleanly to rescanning.
         let wfp = cache_dir.join(format!("{}.wfp", cache::key_for_path(&wav_path)));

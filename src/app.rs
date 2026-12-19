@@ -3,7 +3,7 @@ use crate::{
     audio::{self, Command, DeviceEntry, Event, decoder::Info},
     dialog::{self, AUDIO_EXTENSIONS},
     logger::Logger,
-    playback::{LoopRange, Repeat, Transport, step_frame, time},
+    playback::{LoopRange, Repeat, Transport, position_fraction, position_frame, step_frame, time},
     settings::{self, Settings},
     waveform::{self, Images, View, cache::CacheConfig},
 };
@@ -963,7 +963,7 @@ impl App {
         let Some(info) = self.info else {
             return;
         };
-        let at = ((fraction as f64 * info.frames as f64).round() as u64).min(info.frames - 1);
+        let at = position_frame(fraction as f64, info.frames);
         let at = self.repeat.limit(at);
         if done {
             if self.state.scrubbing {
@@ -1087,6 +1087,34 @@ impl App {
         }
     }
 
+    fn navigate(&mut self, ui: &Player) -> Result<(), &'static str> {
+        let Some(info) = self
+            .info
+            .filter(|_| ui.get_ready() && !self.state.scrubbing)
+        else {
+            return Err("現在は操作できません");
+        };
+        let seconds = info.frames as f64 / info.rate as f64;
+        let start = position_fraction(ui.get_nav_from().as_str(), seconds)?;
+        if ui.get_nav_range() {
+            let end = position_fraction(ui.get_nav_to().as_str(), seconds)?;
+            self.view
+                .set_interval(start, end, seconds, self.prefs.min_view_ms as f64 / 1000.)?;
+            if ui.get_waves() {
+                self.refresh(ui);
+            } else {
+                self.set_waves(ui, true);
+            }
+        } else {
+            self.transport(
+                ui,
+                Some(position_frame(start, info.frames)),
+                self.state.playing,
+            );
+        }
+        Ok(())
+    }
+
     fn action(&mut self, ui: &Player, cmd: &str) {
         let playing = self.state.playing;
         match cmd {
@@ -1194,7 +1222,7 @@ impl App {
                                 min_view,
                             );
                         }
-                        _ => self.view.zoom(seconds.max(1.), seconds, min_view),
+                        _ => self.view.show_full(),
                     }
                     self.refresh(ui);
                 }
@@ -1705,11 +1733,23 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
     }
     let state = app.clone();
     let weak = ui.as_weak();
+    ui.on_navigate(move || {
+        let Some(ui) = weak.upgrade().filter(|ui| ui.get_nav_open()) else {
+            return;
+        };
+        match state.borrow_mut().navigate(&ui) {
+            Ok(()) => ui.invoke_close_nav(),
+            Err(message) => ui.set_nav_error(message.into()),
+        }
+    });
+    let state = app.clone();
+    let weak = ui.as_weak();
     ui.on_action(move |cmd| {
         let Some(ui) = weak.upgrade() else {
             return;
         };
         match cmd.as_str() {
+            "goto" | "range" => ui.invoke_open_nav(cmd == "range"),
             "open" => state.borrow_mut().pick_file(&ui),
             "device-menu" => state.borrow_mut().refresh_devices(&ui),
             "settings" => open_settings(&state, &ui),

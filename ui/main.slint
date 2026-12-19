@@ -1,3 +1,4 @@
+import { InputBox } from "settings.slint";
 export { SettingsWindow } from "settings.slint";
 
 struct MenuEntry {
@@ -175,9 +176,38 @@ export component Player inherits Window {
         }
     }
 
+    in-out property <bool> nav-open;
+    in-out property <bool> nav-range;
+    in-out property <string> nav-from;
+    in-out property <string> nav-to;
+    in-out property <string> nav-error;
+    callback navigate();
+    public function open-nav(range: bool) {
+        if (root.ready) {
+            root.nav-range = range;
+            root.nav-from = "";
+            root.nav-to = "";
+            root.nav-error = "";
+            root.nav-open = true;
+            first-position.focus();
+        }
+    }
+    public function close-nav() {
+        root.nav-open = false;
+        keys.focus();
+    }
+    changed ready => { if (!root.ready && root.nav-open) { root.close-nav(); } }
     forward-focus: keys;
     keys := FocusScope {
         key-pressed(e) => {
+            if (root.nav-open) {
+                if (e.text == Key.Escape) { root.close-nav(); }
+                return accept;
+            }
+            if (e.modifiers.control && (e.text == "g" || e.text == "r")) {
+                root.menu-select(e.text == "g" ? "goto" : "range");
+                return accept;
+            }
             if (e.text == Key.Escape) {
                 if (root.menu >= 0) {
                     root.menu-close-now();
@@ -606,6 +636,7 @@ export component Player inherits Window {
             {name: playing ? "一時停止" : "再生", shortcut: "Space", cmd: "play", checked: false, sep: false, submenu: false, disabled: false},
             {name: "停止", shortcut: "End", cmd: "stop", checked: false, sep: false, submenu: false, disabled: false},
             {name: "先頭へ戻る", shortcut: "Home", cmd: "home", checked: false, sep: true, submenu: false, disabled: false},
+            {name: "指定時刻へ移動", shortcut: "Ctrl+G", cmd: "goto", checked: false, sep: false, submenu: false, disabled: !root.ready},
             {name: "速度を上げる", shortcut: "D", cmd: "faster", checked: false, sep: true, submenu: false, disabled: false},
             {name: "速度を下げる", shortcut: "A", cmd: "slower", checked: false, sep: false, submenu: false, disabled: false},
             {name: "等速に戻す", shortcut: "S", cmd: "normal", checked: false, sep: false, submenu: false, disabled: false},
@@ -631,6 +662,7 @@ export component Player inherits Window {
             {name: "拡大", shortcut: "", cmd: "zoom-in", checked: false, sep: true, submenu: false, disabled: false},
             {name: "縮小", shortcut: "", cmd: "zoom-out", checked: false, sep: false, submenu: false, disabled: false},
             {name: "曲全体を表示", shortcut: "", cmd: "full", checked: false, sep: false, submenu: false, disabled: false},
+            {name: "指定範囲を表示", shortcut: "Ctrl+R", cmd: "range", checked: false, sep: false, submenu: false, disabled: !root.ready},
         ] :
         sub-menu == 1 ? [
             {name: "ライト", shortcut: "", cmd: "noop", checked: false, sep: false, submenu: false, disabled: false},
@@ -666,7 +698,7 @@ export component Player inherits Window {
                root.menu == 2 ? 142px : 188px;
             y: 0px;
             width: 196px;
-            height: min(root.items.length * 26px + 4px, parent.height - 6px);
+            height: min(root.items.length * root.row-height + 4px, parent.height - 6px);
             background: #2b2b2b;
             border-width: 1px;
             border-color: #555555;
@@ -675,18 +707,18 @@ export component Player inherits Window {
 
             Flickable {
                 interactive: root.menu-ready;
-                content-height: root.items.length * 26px + 4px;
+                content-height: root.items.length * root.row-height + 4px;
                 Rectangle {
                     x: 0px; y: 0px;
                     width: parent.width;
-                    height: root.items.length * 26px + 4px;
+                    height: root.items.length * root.row-height + 4px;
                     for item[i] in root.items: Rectangle {
-                        x: 2px; y: 2px + i * 26px; width: parent.width - 4px; height: 26px;
+                        x: 2px; y: 2px + i * root.row-height; width: parent.width - 4px; height: root.row-height;
                         border-radius: 2px;
                         background:
                             (!item.disabled && drop-area.has-hover && drop-area.hover-row == i)
                                 || (root.menu-ready
-                                    && ((root.menu == 1 && root.sub-menu == 2 && i == 6)
+                                    && ((root.menu == 1 && root.sub-menu == 2 && i == 7)
                                         || (root.menu == 2 && root.sub-menu == 0 && i == 2)
                                         || (root.menu == 2 && root.sub-menu == 1 && i == 3)
                                         || (root.menu == 3 && root.sub-menu == 3 && i == 1)))
@@ -732,9 +764,9 @@ export component Player inherits Window {
                     drop-area := TouchArea {
                         enabled: root.menu-ready;
                         x: 0px; y: 0px; width: parent.width; height: parent.height;
-                        private property <int> hover-row: clamp(floor((self.mouse-y - 2px) / 26px), 0, max(0, root.items.length - 1));
+                        private property <int> hover-row: clamp(floor((self.mouse-y - 2px) / root.row-height), 0, max(0, root.items.length - 1));
                         private property <int> hovered-sub-menu:
-                            root.menu == 1 && self.hover-row == 6 ? 2 :
+                            root.menu == 1 && self.hover-row == 7 ? 2 :
                             root.menu == 2 && self.hover-row == 2 ? 0 :
                             root.menu == 2 && self.hover-row == 3 ? 1 :
                             root.menu == 3 && self.hover-row == 1 ? 3 : -1;
@@ -772,7 +804,7 @@ export component Player inherits Window {
         if root.menu-ready && (sub-menu == 0 || sub-menu == 1 || sub-menu == 2): Rectangle {
             x: root.sub-menu == 2 ? (96px + 195px) : (142px + 195px);
             y: min(
-                (root.sub-menu == 0 ? 54px : root.sub-menu == 1 ? 80px : 158px),
+                (root.sub-menu == 0 ? 54px : root.sub-menu == 1 ? 80px : 2px + 7 * root.row-height),
                 max(0px, parent.height - self.height - 4px)
             );
             width: root.sub-menu == 2 ? 186px : 158px;
@@ -804,15 +836,15 @@ export component Player inherits Window {
                         }
                         Label {
                             x: 26px; y: 0px;
-                            width: item.shortcut != "" ? parent.width - 56px : parent.width - 34px;
+                            width: item.shortcut != "" ? parent.width - 72px : parent.width - 34px;
                             height: parent.height;
                             text: item.name;
-                            font-size: 13px;
-                            color: #ffffff;
+                            font-size: root.sub-menu == 0 ? 12px : 13px;
+                            color: item.disabled ? #787878 : #ffffff;
                             horizontal-alignment: left;
                         }
                         if item.shortcut != "": Label {
-                            x: parent.width - 30px; y: 0px; width: 22px; height: parent.height;
+                            x: parent.width - 52px; y: 0px; width: 44px; height: parent.height;
                             text: item.shortcut;
                             color: #cccccc;
                             font-size: 11px;
@@ -833,7 +865,7 @@ export component Player inherits Window {
                         }
                         scroll-event => { return reject; }
                         clicked => {
-                            if (self.hover-row >= 0 && self.hover-row < root.sub-items.length) {
+                            if (self.hover-row >= 0 && self.hover-row < root.sub-items.length && !root.sub-items[self.hover-row].disabled) {
                                 root.menu-select(root.sub-items[self.hover-row].cmd);
                             }
                         }
@@ -893,6 +925,47 @@ export component Player inherits Window {
                         }
                     }
                 }
+            }
+        }
+    }
+    private property <length> row-height: root.menu == 1 ? 24px : 26px;
+
+    Rectangle {
+        visible: root.nav-open;
+        background: #00000099;
+        TouchArea { scroll-event => { return accept; } }
+        FocusScope {
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            width: 436px; height: 142px;
+            key-pressed(e) => {
+                if (e.text == Key.Escape) { root.close-nav(); return accept; }
+                return reject;
+            }
+            Rectangle {
+                background: #252525; border-width: 1px; border-color: #585858; border-radius: 4px;
+                Label { x: 16px; y: 10px; height: 22px; font-size: 14px; font-weight: 600;
+                    text: root.nav-range ? "指定範囲を表示" : "指定時刻へ移動"; }
+                Label { x: 166px; y: 10px; width: 254px; height: 22px; horizontal-alignment: right;
+                    color: #bbb; text: "秒または曲全体の割合（例 12.5、25%）"; }
+                Label { x: 16px; y: 39px; height: 18px; text: root.nav-range ? "開始" : "移動先"; }
+                first-position := InputBox {
+                    x: 16px; y: 60px; width: root.nav-range ? 194px : 404px;
+                    text <=> root.nav-from;
+                    changed => { root.nav-error = ""; }
+                    accepted => { if (root.nav-range) { last-position.focus(); } else { root.navigate(); } }
+                }
+                if root.nav-range: Label { x: 226px; y: 39px; height: 18px; text: "終了"; }
+                last-position := InputBox {
+                    visible: root.nav-range;
+                    x: 226px; y: 60px; width: 194px;
+                    text <=> root.nav-to;
+                    changed => { root.nav-error = ""; }
+                    accepted => { root.navigate(); }
+                }
+                Label { x: 16px; y: 101px; width: 240px; height: 28px; color: #ffabab; text: root.nav-error; }
+                Button { x: 260px; y: 101px; width: 82px; height: 28px; caption: "キャンセル"; hit => { root.close-nav(); } }
+                Button { x: 350px; y: 101px; width: 70px; height: 28px; border-width: 1px; border-color: #78b4ff;
+                    caption: root.nav-range ? "表示" : "移動"; hit => { root.navigate(); } }
             }
         }
     }

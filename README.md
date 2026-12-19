@@ -4,7 +4,7 @@ Rusty Potato Player is a lightweight, portable music player for Windows x64. Thi
 
 The prototype plays local WAV (PCM), MP3, FLAC, and Ogg Vorbis files in mono or stereo. It supports waveform zoom, seeking, single-track repeat, A–B looping, and playback from 0.25× to 2× with a corresponding change in pitch.
 
-The player shows the file name with extension, or the metadata title when present (in which case the uppercase file extension is shown in the details line alongside artist, bitrate, sample rate, and channel count). The average audio bitrate appears after the full waveform scan. Opening a track with the waveform hidden skips that scan.
+The player shows the file name with extension, or the metadata title when present (in which case the uppercase file extension is shown in the details line alongside artist, bitrate, sample rate, and channel count). New waveform caches store the average audio bitrate after the first full scan. Older caches still load without a bitrate. Opening a track with the waveform hidden skips the scan.
 
 ## Run on Windows
 
@@ -20,6 +20,8 @@ cargo run --release -- "C:\Music\track.flac"
 | Left / Right, `,` / `.` | Seek by 5 seconds / nudge by 0.1 seconds |
 | A / D, S | Decrease or increase speed, reset to 1× |
 | Up / Down, M | Adjust volume, toggle mute |
+| Ctrl+G | Seek by seconds or percentage of the full track (e.g. `12.5` or `25%`), respecting A–B limits |
+| Ctrl+R | Show a waveform interval without seeking. Enter each endpoint in seconds or percent. Press Esc to cancel |
 | Ctrl + wheel / Ctrl + `+`, `-`, `0` | Zoom keeping the playhead at 1/4 from the left / reset to full track |
 | Drag minimap handles / frame | Resize or pan the visible range (drag outside the frame to seek) |
 | Shift + drag on the main waveform | Set an A–B loop in either direction |

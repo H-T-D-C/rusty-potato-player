@@ -92,7 +92,9 @@ component CheckItem inherits Rectangle {
     }
 }
 
-component InputBox inherits Rectangle {
+export component InputBox inherits Rectangle {
+    forward-focus: input;
+    callback accepted();
     in-out property <string> text;
     callback changed();
     height: 28px;
@@ -107,6 +109,7 @@ component InputBox inherits Rectangle {
         font-size: 12px;
         vertical-alignment: center;
         single-line: true;
+        accepted => { root.accepted(); }
         edited => { root.changed(); }
     }
 }
