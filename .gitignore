@@ -1,1 +1,6 @@
 /target
+/data
+/dist
+docs/reference/rubato-compare/target
+*.log
+*.tmp
