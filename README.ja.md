@@ -4,7 +4,7 @@
 
 [![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-dark.svg)](https://slint.dev)
 
-Rusty Potato Player（`v1.4.0`）は、Rust と Slint で開発した軽量・ポータブルな Windows x64 向け音楽プレーヤーです。[PotatoMusicPlayer](https://github.com/H-T-D-C/PotatoMusicPlayer)（`v1.3.0-beta`、WPF / LibVLC 版）の後継として、1曲をじっくり聴き込むための高速起動・省メモリ・滑らかな拡大波形操作を目指して設計しています。
+Rusty Potato Player（`v1.5.0`）は、Rust と Slint で開発した軽量・ポータブルな Windows x64 向け音楽プレーヤーです。[PotatoMusicPlayer](https://github.com/H-T-D-C/PotatoMusicPlayer)（`v1.3.0-beta`、WPF / LibVLC 版）の後継として、1曲をじっくり聴き込むための高速起動・省メモリ・滑らかな拡大波形操作を目指して設計しています。
 
 ## 主な機能
 
@@ -16,17 +16,17 @@ Rusty Potato Player（`v1.4.0`）は、Rust と Slint で開発した軽量・�
 - **外観のカスタマイズ**　設定の「一般」でフォント・文字サイズ・テーマを選択できます。「カラー」でカスタム配色を1件保存できます。
 - **TOML による言語切替・拡張**: `ja_jp` と `en_us` を内蔵し、既定では OS の表示言語に自動で合わせます。実行ファイル横の `data/lang/` に `<locale>.toml` を置くだけで新しい言語の追加や文言の上書きができます。
 
-## 旧版（WPF `1.3.0-beta`）からの改善結果
+## 旧版（WPF `1.3.0-beta`）からの改善結果（`v1.4.0` 時点での計測結果）
 
-旧版（WPF / LibVLC 版 `1.3.0-beta`）と同一 PC・同一条件で比較した実測結果の要点です。
+旧版（WPF / LibVLC 版 `1.3.0-beta`）と同一 PC・同一条件で比較した、`v1.4.0` 時点（`cc24867`）の実測結果の要点です。
 
 - **応答性**: 空起動から操作可能になるまで **約 11 倍高速化**（`733.98 ms → 65.22 ms`、**-91.1%**）、終了時間も **-88.2%**（`163.74 ms → 19.24 ms`）。
 - **メモリ使用量**: 60秒再生中の Private Working Set を **約 1/20** へ削減（`103.76 MiB → 5.08 MiB`、**-95.1%**）、1時間 MP3 解析時のピークも **-96.6%**（`158.63 MiB → 5.36 MiB`）。
 - **CPU 使用率・配布サイズ**: 60秒再生中の CPU 使用率を **約 1/26** へ低減（`4.44% → 0.17%`、**-4.27 pt**、待機時は `0.00%`）、ポータブル ZIP / 展開後サイズも **-95.9%**（`186.77 / 424.27 MiB → 7.74 / 17.20 MiB`）。
 
-測定条件: Windows 11 10.0.26300、Ryzen 7 7840HS（16論理CPU）、96 DPI、可視 `900 × 230`、左流、波形・ミニマップオン（3分 MP3 交互 10 組／1時間 MP3 交互 3 組／60秒連続計測、Rust 版はリリース前 `cc24867` で計測）。詳細条件と全試行データは [docs/performance.md](docs/performance.md) および [docs/reference/benchmark-wpf-vs-rust-20261219.csv](docs/reference/benchmark-wpf-vs-rust-20261219.csv) を参照してください。
+測定条件: Windows 11 10.0.26300、Ryzen 7 7840HS（16論理CPU）、96 DPI、可視 `900 × 230`、左流、波形・ミニマップオン（3分 MP3 交互 10 組／1時間 MP3 交互 3 組／60秒連続計測、Rust 版は `v1.4.0` 時点の `cc24867` で計測）。詳細条件と全試行データは [docs/performance.md](docs/performance.md) および [docs/reference/benchmark-wpf-vs-rust-20261219.csv](docs/reference/benchmark-wpf-vs-rust-20261219.csv) を参照してください。
 
-| 指標（中央値） | 旧版 WPF `1.3.0-beta` | Rust 版（`cc24867`） | 差・削減率 |
+| 指標（中央値） | 旧版 WPF `1.3.0-beta` | Rust 版 `v1.4.0`（`cc24867`） | 差・削減率 |
 | --- | ---: | ---: | ---: |
 | 配布 ZIP / 展開後サイズ | 186.77 / 424.27 MiB | 7.74 / 17.20 MiB | -95.9% / -95.9% |
 | 空起動 → ウィンドウ応答 | 733.98 ms | 65.22 ms | -91.1% |

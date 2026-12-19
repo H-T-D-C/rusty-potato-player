@@ -4,7 +4,7 @@
 
 [![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-dark.svg)](https://slint.dev)
 
-Rusty Potato Player (`v1.4.0`) is a lightweight, portable Windows x64 music player built with Rust and Slint. As the successor to [PotatoMusicPlayer](https://github.com/H-T-D-C/PotatoMusicPlayer) (`v1.3.0-beta`, WPF / LibVLC), it is designed for close listening to one track at a time with fast startup, low memory usage, and smooth zoomed waveform navigation.
+Rusty Potato Player (`v1.5.0`) is a lightweight, portable Windows x64 music player built with Rust and Slint. As the successor to [PotatoMusicPlayer](https://github.com/H-T-D-C/PotatoMusicPlayer) (`v1.3.0-beta`, WPF / LibVLC), it is designed for close listening to one track at a time with fast startup, low memory usage, and smooth zoomed waveform navigation.
 
 ## Highlights
 
@@ -16,17 +16,17 @@ Rusty Potato Player (`v1.4.0`) is a lightweight, portable Windows x64 music play
 - **Appearance** — Choose an installed font and text size in Settings → General. Save one custom palette in Settings → Colors and select it from the theme menu.
 - **Extensible Localization (TOML)**: Built-in `ja_jp` and `en_us` (follows the OS display language by default). Place additional `<locale>.toml` files in `data/lang/` next to the executable to add or override languages.
 
-## Performance vs. WPF `1.3.0-beta`
+## Performance vs. WPF `1.3.0-beta` (Measured at `v1.4.0`)
 
-Compared with the previous WPF / LibVLC release (`1.3.0-beta`) under identical conditions on the same machine, the Rust rewrite achieves:
+Compared with the previous WPF / LibVLC release (`1.3.0-beta`) under identical conditions on the same machine, the Rust rewrite achieves (measured as of `v1.4.0`, commit `cc24867`):
 
 - **Responsiveness**: Empty startup **~11× faster** (`733.98 ms → 65.22 ms`, **-91.1%**) and graceful exit **-88.2%** (`163.74 ms → 19.24 ms`).
 - **Memory**: 60 s playback Private Working Set **~20× lower** (`103.76 MiB → 5.08 MiB`, **-95.1%**); 1-hour MP3 analysis peak **-96.6%** (`158.63 MiB → 5.36 MiB`).
 - **CPU & Footprint**: 60 s playback CPU usage **~26× lower** (`4.44% → 0.17%`, **-4.27 pt**; idle `0.00%`), and portable ZIP / extracted size **-95.9%** (`186.77 / 424.27 MiB → 7.74 / 17.20 MiB`).
 
-Measured on Windows 11 10.0.26300, Ryzen 7 7840HS (16 logical CPUs), 96 DPI, visible `900 × 230` window, left-flow, waveform & minimap on (10 alternating pairs for 3-min MP3 / 3 pairs for 1-hour MP3 / 60 s sustained runs, Rust measured at pre-release commit `cc24867`). Full conditions and per-trial data are in [docs/performance.md](docs/performance.md) and [docs/reference/benchmark-wpf-vs-rust-20261219.csv](docs/reference/benchmark-wpf-vs-rust-20261219.csv).
+Measured on Windows 11 10.0.26300, Ryzen 7 7840HS (16 logical CPUs), 96 DPI, visible `900 × 230` window, left-flow, waveform & minimap on (10 alternating pairs for 3-min MP3 / 3 pairs for 1-hour MP3 / 60 s sustained runs; Rust measured as of `v1.4.0`, commit `cc24867`). Full conditions and per-trial data are in [docs/performance.md](docs/performance.md) and [docs/reference/benchmark-wpf-vs-rust-20261219.csv](docs/reference/benchmark-wpf-vs-rust-20261219.csv).
 
-| Metric (median) | WPF `1.3.0-beta` | Rust (`cc24867`) | Change |
+| Metric (median) | WPF `1.3.0-beta` | Rust `v1.4.0` (`cc24867`) | Change |
 | --- | ---: | ---: | ---: |
 | Portable ZIP / Extracted size | 186.77 / 424.27 MiB | 7.74 / 17.20 MiB | -95.9% / -95.9% |
 | Empty startup to responsive window | 733.98 ms | 65.22 ms | -91.1% |
