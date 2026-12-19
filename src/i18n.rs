@@ -455,6 +455,8 @@ impl I18nManager {
         set_tr!(set_menu_loop_track, "menu.loop_track");
         set_tr!(set_menu_loop_clear, "menu.loop_clear");
 
+        set_tr!(set_menu_normalize, "menu.normalize");
+        set_tr!(set_settings_normalize_hint, "settings.normalize_hint");
         set_tr!(set_menu_always_on_top, "menu.always_on_top");
         set_tr!(set_menu_lock_window_size, "menu.lock_window_size");
         set_tr!(set_menu_waveform, "menu.waveform");
@@ -467,6 +469,26 @@ impl I18nManager {
         set_tr!(set_menu_show_range, "menu.show_range");
         set_tr!(set_menu_theme_light, "menu.theme_light");
         set_tr!(set_menu_theme_dark, "menu.theme_dark");
+        set_tr!(set_menu_theme_custom, "menu.theme_custom");
+        set_tr!(set_settings_cat_colors, "settings.cat_colors");
+        set_tr!(set_settings_font, "settings.font");
+        set_tr!(set_settings_font_search, "settings.font_search");
+        set_tr!(set_settings_font_default, "settings.font_default");
+        set_tr!(set_settings_font_sample, "settings.font_sample");
+        set_tr!(set_settings_font_size, "settings.font_size");
+        set_tr!(set_settings_color_edit, "settings.color_edit");
+        set_tr!(set_settings_color_contrast, "settings.color_contrast");
+        set_tr!(set_settings_from_light, "settings.from_light");
+        set_tr!(set_settings_from_dark, "settings.from_dark");
+        set_tr!(set_settings_use_colors, "settings.use_colors");
+        set_tr!(set_settings_color_invalid, "settings.color_invalid");
+        set_tr!(set_color_group_0, "settings.color_group_0");
+        set_tr!(set_color_group_1, "settings.color_group_1");
+        set_tr!(set_color_group_2, "settings.color_group_2");
+        set_tr!(set_color_group_3, "settings.color_group_3");
+        set_tr!(set_color_group_4, "settings.color_group_4");
+        set_tr!(set_color_group_5, "settings.color_group_5");
+        set_tr!(set_color_group_6, "settings.color_group_6");
         set_tr!(set_menu_theme_system, "menu.theme_system");
 
         set_tr!(set_menu_mute_toggle, "menu.mute_toggle");

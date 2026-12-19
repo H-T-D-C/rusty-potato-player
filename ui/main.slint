@@ -3,7 +3,7 @@ import { I18n } from "i18n.slint";
 import { InputBox, CheckMark, CaptionHighlight } from "settings.slint";
 export { Theme } from "theme.slint";
 export { I18n } from "i18n.slint";
-export { SettingsWindow, HotkeyRow } from "settings.slint";
+export { SettingsWindow, HotkeyRow, ColorRow } from "settings.slint";
 
 struct MenuEntry {
     name: string,
@@ -19,14 +19,14 @@ export struct RecentEntry { name: string, path: string }
 
 component Label inherits Text {
     color: Theme.text-primary;
-    font-size: 12px;
+    font-size: 12px * Theme.font-scale;
     vertical-alignment: center;
     overflow: elide;
 }
 
 component RecentTrackLabel inherits Rectangle {
     in property <string> text;
-    in property <length> font-size: 12px;
+    in property <length> font-size: 12px * Theme.font-scale;
     in property <color> text-color: Theme.text-primary;
     in property <bool> scroll;
     in property <duration> scroll-start;
@@ -58,8 +58,8 @@ component Button inherits Rectangle {
     Label {
         text: root.caption;
         horizontal-alignment: center;
-        font-size: root.transport ? 16px : 12px;
-        font-family: root.transport ? "Segoe UI Symbol" : "Yu Gothic UI";
+        font-size: root.transport ? 16px : 12px * Theme.font-scale;
+        font-family: root.transport ? "Segoe UI Symbol" : Theme.font-family;
         color: root.active ? Theme.text-primary : Theme.text-disabled;
     }
     area := TouchArea { enabled: root.active; clicked => { root.hit(); } }
@@ -98,7 +98,7 @@ export component Player inherits Window {
     min-height: root.base-height;
     no-frame: true;
     background: Theme.window-bg;
-    default-font-family: "Yu Gothic UI";
+    default-font-family: Theme.font-family;
     in property <string> track;
     in property <string> artist;
     in property <string> format-ext;
@@ -145,6 +145,7 @@ export component Player inherits Window {
     in property <[string]> device-labels;
     in property <bool> is-maximized;
     in property <bool> is-fullscreen;
+    in property <bool> normalize;
     in property <bool> stay-on-top;
     in property <bool> size-locked;
     always-on-top: self.stay-on-top;
@@ -153,7 +154,7 @@ export component Player inherits Window {
     in-out property <float> menu-opacity: 1.0;
 
     private property <bool> show-minimap: root.waves && root.minimap-visible;
-    private property <length> base-height: !root.waves ? 160px : root.minimap-visible ? (214px + root.minimap-height) : 212px;
+    private property <length> base-height: !root.waves ? 160px : root.minimap-visible ? (198px + root.minimap-height) : 196px;
     private property <length> side: long-track ? 72px : 48px;
     out property <length> plot-width: self.width - 2 * side;
     private property <bool> can-resize: !root.is-maximized && !root.is-fullscreen && !root.size-locked;
@@ -274,7 +275,7 @@ export component Player inherits Window {
                 background:
                     (root.menu-ready && root.menu == 0) ? Theme.hover-bg :
                     (top-bar-area.has-hover && top-bar-area.hover-index == 0) ? Theme.top-hover-bg : transparent;
-                tab0-label := Label { text: I18n.menu-file; font-size: 13px; horizontal-alignment: center; color: Theme.text-primary; }
+                tab0-label := Label { text: I18n.menu-file; font-size: 13px * Theme.font-scale; horizontal-alignment: center; color: Theme.text-primary; }
             }
             tab1 := Rectangle {
                 x: tab0.x + tab0.width; y: 0px; width: max(46px, tab1-label.preferred-width + 20px); height: 26px;
@@ -282,7 +283,7 @@ export component Player inherits Window {
                 background:
                     (root.menu-ready && root.menu == 1) ? Theme.hover-bg :
                     (top-bar-area.has-hover && top-bar-area.hover-index == 1) ? Theme.top-hover-bg : transparent;
-                tab1-label := Label { text: I18n.menu-playback; font-size: 13px; horizontal-alignment: center; color: Theme.text-primary; }
+                tab1-label := Label { text: I18n.menu-playback; font-size: 13px * Theme.font-scale; horizontal-alignment: center; color: Theme.text-primary; }
             }
             tab2 := Rectangle {
                 x: tab1.x + tab1.width; y: 0px; width: max(46px, tab2-label.preferred-width + 20px); height: 26px;
@@ -290,7 +291,7 @@ export component Player inherits Window {
                 background:
                     (root.menu-ready && root.menu == 2) ? Theme.hover-bg :
                     (top-bar-area.has-hover && top-bar-area.hover-index == 2) ? Theme.top-hover-bg : transparent;
-                tab2-label := Label { text: I18n.menu-view; font-size: 13px; horizontal-alignment: center; color: Theme.text-primary; }
+                tab2-label := Label { text: I18n.menu-view; font-size: 13px * Theme.font-scale; horizontal-alignment: center; color: Theme.text-primary; }
             }
             tab3 := Rectangle {
                 x: tab2.x + tab2.width; y: 0px; width: max(46px, tab3-label.preferred-width + 20px); height: 26px;
@@ -298,7 +299,7 @@ export component Player inherits Window {
                 background:
                     (root.menu-ready && root.menu == 3) ? Theme.hover-bg :
                     (top-bar-area.has-hover && top-bar-area.hover-index == 3) ? Theme.top-hover-bg : transparent;
-                tab3-label := Label { text: I18n.menu-other; font-size: 13px; horizontal-alignment: center; color: Theme.text-primary; }
+                tab3-label := Label { text: I18n.menu-other; font-size: 13px * Theme.font-scale; horizontal-alignment: center; color: Theme.text-primary; }
             }
             top-bar-area := TouchArea {
                 private property <int> hover-index:
@@ -391,7 +392,7 @@ export component Player inherits Window {
     }
 
     // Track title and info
-    Label {x: 9px; y: 30px; height: 20px; width: parent.width - 18px; text: root.has-file ? root.track : I18n.player-no-track; font-size: 15px; font-weight: 600; color: Theme.text-primary;}
+    Label {x: 9px; y: 30px; height: 20px; width: parent.width - 18px; text: root.has-file ? root.track : I18n.player-no-track; font-size: 15px * Theme.font-scale; font-weight: 600; color: Theme.text-primary;}
     Rectangle {
         x: 9px; y: 50px; height: 17px;
         width: parent.width - 18px;
@@ -457,8 +458,8 @@ export component Player inherits Window {
     // Seek bar
     seek := Rectangle {
         y: root.waves ? 125px : 69px; height: 20px;
-        Label {x: 1px; width: root.side - 2px; text: root.elapsed; horizontal-alignment: center; font-family: "Consolas"; font-size: 11px; color: Theme.text-time;}
-        Label {x: parent.width - root.side; width: root.side; text: root.duration; horizontal-alignment: center; font-family: "Consolas"; font-size: 11px; color: Theme.text-time;}
+        Label {x: 1px; width: root.side - 2px; text: root.elapsed; horizontal-alignment: center; font-family: "Consolas"; font-size: 11px * Theme.font-scale; color: Theme.text-time;}
+        Label {x: parent.width - root.side; width: root.side; text: root.duration; horizontal-alignment: center; font-family: "Consolas"; font-size: 11px * Theme.font-scale; color: Theme.text-time;}
         Rectangle {
             x: root.side; width: root.plot-width;
             Rectangle {y: 8px; height: 4px; x: 5px; width: parent.width - 10px; background: root.ready ? Theme.seek-track : Theme.seek-track-disabled;}
@@ -533,33 +534,36 @@ export component Player inherits Window {
         }
     }
 
-    // Visible range label (below minimap, click to toggle seconds / percent)
-    if waves && ready: Label {
-        x: (parent.width - 240px) / 2;
-        y: seek.y + (root.show-minimap ? (root.minimap-height + 24px) : 22px);
-        width: 240px;
+    // Share one row instead of reserving an empty line for loop hints.
+    Rectangle {
+        x: 9px; width: parent.width - 18px;
+        y: seek.y + (root.show-minimap ? root.minimap-height + 24px : 22px);
         height: 16px;
-        text: root.range-percent ? I18n.player-range-prefix + " " + round(root.span * 1000) / 10 + "%" : root.range-label;
-        horizontal-alignment: center;
-        font-size: 11px;
-        color: Theme.text-secondary;
-        TouchArea {
-            mouse-cursor: pointer;
-            clicked => { root.range-percent = !root.range-percent; }
-        }
-    }
+        private property <bool> has-status: root.notice != "" || root.loop-info != "";
+        private property <bool> show-range: root.waves && root.ready;
+        private property <length> range-width: self.has-status ? 156px : 240px;
 
-    // Notice / A-B loop stamp
-    Label {
-        x: 9px;
-        y: root.waves && root.ready
-            ? seek.y + (root.show-minimap ? (root.minimap-height + 40px) : 38px)
-            : seek.y + (root.show-minimap ? (root.minimap-height + 26px) : 26px);
-        width: root.width - 18px;
-        height: 16px;
-        color: root.notice != "" || root.range-active || root.loop-b < 0 ? Theme.text-notice : Theme.text-loop-inactive;
-        text: root.notice != "" ? root.notice : root.loop-info;
-        horizontal-alignment: root.notice != "" ? left : center;
+        if show-range: Label {
+            width: parent.range-width;
+            x: parent.has-status ? parent.width - self.width : (parent.width - self.width) / 2;
+            height: parent.height;
+            text: root.range-percent ? I18n.player-range-prefix + " " + round(root.span * 1000) / 10 + "%" : root.range-label;
+            horizontal-alignment: parent.has-status ? right : center;
+            font-size: 11px * Theme.font-scale;
+            color: Theme.text-secondary;
+            TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.range-percent = !root.range-percent; }
+            }
+        }
+        if has-status: Label {
+            x: 0px;
+            width: parent.width - (parent.show-range ? parent.range-width + 8px : 0px);
+            height: parent.height;
+            color: root.notice != "" || root.range-active || root.loop-b < 0 ? Theme.text-notice : Theme.text-loop-inactive;
+            text: root.notice != "" ? root.notice : root.loop-info;
+            horizontal-alignment: root.notice != "" || parent.show-range ? left : center;
+        }
     }
 
     // Bottom transport and volume bar
@@ -590,7 +594,7 @@ export component Player inherits Window {
                 && vol-drag.mouse-y <= 23px;
             Image {
                 x: 0px; y: 6px; width: 16px; height: 16px;
-                source: Theme.light
+                source: Theme.light-speaker
                     ? (root.muted || root.volume == 0 ? @image-url("../assets/icons/speaker_light_0.png") : root.volume <= 50 ? @image-url("../assets/icons/speaker_light_1.png") : @image-url("../assets/icons/speaker_light_2.png"))
                     : (root.muted || root.volume == 0 ? @image-url("../assets/icons/speaker_dark_0.png") : root.volume <= 50 ? @image-url("../assets/icons/speaker_dark_1.png") : @image-url("../assets/icons/speaker_dark_2.png"));
             }
@@ -608,7 +612,7 @@ export component Player inherits Window {
                 drag(p,done) => {root.gain(p);}
                 scroll-event(e) => {root.action(e.delta-y > 0px ? "volume-up" : "volume-down"); return accept;}
             }
-            Label {x: 90px; width: 38px; horizontal-alignment: center; color: Theme.text-time; text: root.volume + "%"; font-size: 11px;}
+            Label {x: 90px; width: 38px; horizontal-alignment: center; color: Theme.text-time; text: root.volume + "%"; font-size: 11px * Theme.font-scale;}
         }
     }
 
@@ -681,8 +685,8 @@ export component Player inherits Window {
             {name: I18n.menu-file-recent, shortcut: "", cmd: "noop", checked: false, sep: false, submenu: true, disabled: false},
             {name: I18n.menu-file-open-location, shortcut: "", cmd: "open-location", checked: false, sep: false, submenu: false, disabled: !root.has-file},
             {name: I18n.menu-file-open-terminal, shortcut: "", cmd: "open-terminal", checked: false, sep: false, submenu: false, disabled: !root.has-file},
-            {name: I18n.menu-file-settings, shortcut: "", cmd: "settings", checked: false, sep: false, submenu: false, disabled: false},
-            {name: I18n.menu-file-exit, shortcut: "", cmd: "exit", checked: false, sep: false, submenu: false, disabled: false},
+            {name: I18n.menu-file-settings, shortcut: "", cmd: "settings", checked: false, sep: true, submenu: false, disabled: false},
+            {name: I18n.menu-file-exit, shortcut: "", cmd: "exit", checked: false, sep: true, submenu: false, disabled: false},
         ] :
         menu == 1 ? [
             {name: playing ? I18n.menu-pause : I18n.menu-play, shortcut: root.shortcut-label("play", root.hotkey-labels), cmd: "play", checked: false, sep: false, submenu: false, disabled: false},
@@ -704,6 +708,7 @@ export component Player inherits Window {
         menu == 3 ? [
             {name: I18n.menu-mute-toggle, shortcut: root.shortcut-label("mute", root.hotkey-labels), cmd: "mute", checked: root.muted, sep: false, submenu: false, disabled: false},
             {name: I18n.menu-output-device, shortcut: "", cmd: "noop", checked: false, sep: true, submenu: true, disabled: false},
+            {name: I18n.menu-normalize, shortcut: "", cmd: "normalize", checked: root.normalize, sep: false, submenu: false, disabled: false},
             {name: I18n.menu-about, shortcut: "", cmd: "about", checked: false, sep: true, submenu: false, disabled: false},
         ] :
         [];
@@ -720,6 +725,7 @@ export component Player inherits Window {
             {name: I18n.menu-theme-light, shortcut: "", cmd: "theme-light", checked: root.theme-mode == 0, sep: false, submenu: false, disabled: false},
             {name: I18n.menu-theme-dark, shortcut: "", cmd: "theme-dark", checked: root.theme-mode == 1, sep: false, submenu: false, disabled: false},
             {name: I18n.menu-theme-system, shortcut: "", cmd: "theme-system", checked: root.theme-mode == 2, sep: false, submenu: false, disabled: false},
+            {name: I18n.menu-theme-custom, shortcut: "", cmd: "theme-custom", checked: root.theme-mode == 3, sep: false, submenu: false, disabled: false},
         ] :
         sub-menu == 2 ? [
             {name: I18n.menu-loop-set-a, shortcut: root.shortcut-label("loop-a", root.hotkey-labels), cmd: "loop-a", checked: false, sep: false, submenu: false, disabled: false},
@@ -787,7 +793,7 @@ export component Player inherits Window {
                             width: item.shortcut != "" ? parent.width - 78px : item.submenu ? parent.width - 46px : parent.width - 34px;
                             height: parent.height;
                             text: item.name;
-                            font-size: 13px;
+                            font-size: 13px * Theme.font-scale;
                             color: item.disabled ? Theme.text-disabled : Theme.text-primary;
                             horizontal-alignment: left;
                         }
@@ -795,7 +801,7 @@ export component Player inherits Window {
                             x: parent.width - 52px; y: 0px; width: 44px; height: parent.height;
                             text: item.shortcut;
                             color: Theme.text-shortcut;
-                            font-size: 11px;
+                            font-size: 11px * Theme.font-scale;
                             horizontal-alignment: right;
                         }
                         if item.submenu: Path {
@@ -904,7 +910,7 @@ export component Player inherits Window {
                             x: parent.width - 52px; y: 0px; width: 44px; height: parent.height;
                             text: item.shortcut;
                             color: Theme.text-shortcut;
-                            font-size: 11px;
+                            font-size: 11px * Theme.font-scale;
                             horizontal-alignment: right;
                         }
                     }
@@ -959,7 +965,7 @@ export component Player inherits Window {
                         Label {
                             x: 10px; y: 0px; width: parent.width - 20px; height: parent.height;
                             text: label;
-                            font-size: 13px;
+                            font-size: 13px * Theme.font-scale;
                             color: Theme.text-primary;
                             horizontal-alignment: left;
                         }
@@ -1058,7 +1064,7 @@ export component Player inherits Window {
                         }
                         RecentTrackLabel {
                             x: 8px; y: 17px; width: parent.width - 12px; height: 15px;
-                            text-color: Theme.text-muted; font-size: 10px; text: entry.path;
+                            text-color: Theme.text-muted; font-size: 10px * Theme.font-scale; text: entry.path;
                             scroll: recent-panel.scrolling-track == i && recent-panel.hovered-track == i;
                             scroll-start: recent-panel.scroll-start;
                         }
@@ -1069,7 +1075,7 @@ export component Player inherits Window {
                         border-radius: 2px;
                         background: recent-area.has-hover && recent-area.hover-row == i && recent-area.hover-delete
                             ? Theme.delete-hover : transparent;
-                        Label { text: "×"; font-size: 15px; horizontal-alignment: center; }
+                        Label { text: "×"; font-size: 15px * Theme.font-scale; horizontal-alignment: center; }
                     }
                 }
                 recent-area := TouchArea {
@@ -1106,7 +1112,7 @@ export component Player inherits Window {
             if root.recent-message != "": Text {
                 x: 8px; y: parent.height - parent.feedback-height; width: parent.width - 16px;
                 height: parent.feedback-height; vertical-alignment: center; wrap: word-wrap;
-                font-size: 11px; color: Theme.text-notice; text: root.recent-message;
+                font-size: 11px * Theme.font-scale; color: Theme.text-notice; text: root.recent-message;
             }
         }
     }
@@ -1126,7 +1132,7 @@ export component Player inherits Window {
             }
             Rectangle {
                 background: Theme.modal-bg; border-width: 1px; border-color: Theme.modal-border; border-radius: 4px;
-                Label { x: 16px; y: 10px; height: 22px; font-size: 14px; font-weight: 600;
+                Label { x: 16px; y: 10px; height: 22px; font-size: 14px * Theme.font-scale; font-weight: 600;
                     text: root.nav-range ? I18n.nav-title-range : I18n.nav-title-goto; }
                 Label { x: 176px; y: 10px; width: 276px; height: 22px; horizontal-alignment: right;
                     color: Theme.text-muted; text: I18n.nav-hint; }

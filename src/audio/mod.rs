@@ -1,4 +1,5 @@
 pub mod decoder;
+pub mod normalize;
 mod output;
 mod resampler;
 
@@ -25,13 +26,14 @@ pub enum Command {
         range: Option<LoopRange>,
     },
     Volume(u32),
+    Normalize(f32),
     SetDevice(String),
     SystemDeviceChanged,
 }
 
 pub enum Event {
     Opened(Info, Tags),
-    OutputReady,
+    OutputReady(bool),
     Progress {
         serial: u64,
         frame: u64,
@@ -61,15 +63,23 @@ struct Player {
     serial: u64,
     playing: bool,
     volume: u32,
+    normalization: f32,
     range: Option<LoopRange>,
     preferred_device: String,
     fell_back: bool,
 }
 
 impl Player {
-    fn open(source: Source, volume: u32, speed: f64, device: &str) -> Result<(Self, bool)> {
+    fn open(
+        source: Source,
+        volume: u32,
+        speed: f64,
+        device: &str,
+        normalization: f32,
+    ) -> Result<(Self, bool)> {
         let (output, fell_back) = Output::open(device)?;
         output.volume(volume);
+        output.normalize(normalization);
         let converter = Converter::new(source.info.rate, output.rate, speed)?;
         output.set_playing(true);
         Ok((
@@ -86,6 +96,7 @@ impl Player {
                 serial: 0,
                 playing: true,
                 volume,
+                normalization,
                 range: None,
                 preferred_device: device.to_owned(),
                 fell_back,
@@ -127,6 +138,10 @@ impl Player {
 
     fn apply(&mut self, cmd: Command) -> Result<()> {
         match cmd {
+            Command::Normalize(gain) => {
+                self.normalization = gain;
+                self.output.normalize(gain);
+            }
             Command::Volume(v) => {
                 self.volume = v;
                 self.output.volume(v);
@@ -162,6 +177,7 @@ impl Player {
         self.output.set_playing(false);
         self.output = output;
         self.output.volume(self.volume);
+        self.output.normalize(self.normalization);
         self.reset(at, self.speed)?;
         self.eof = was_eof;
         self.output.set_playing(self.playing);
@@ -227,7 +243,7 @@ impl Player {
                 None => wait,
             };
             match commands.recv_timeout(timeout) {
-                Ok(Command::Volume(v)) => self.apply(Command::Volume(v))?,
+                Ok(cmd @ (Command::Volume(_) | Command::Normalize(_))) => self.apply(cmd)?,
                 Ok(Command::SetDevice(target)) => {
                     self.preferred_device = target.clone();
                     recheck_at = None;
@@ -356,14 +372,16 @@ pub fn play(
     volume: u32,
     speed: f64,
     device: &str,
+    cached_gain: Option<f32>,
     send: impl Fn(Event),
 ) {
     let run = || -> Result<()> {
         let mut tags = Tags::default();
         let source = Source::open(path, Some(&mut tags))?;
         send(Event::Opened(source.info, tags));
-        let (mut player, fell_back) = Player::open(source, volume, speed, device)?;
-        send(Event::OutputReady);
+        let (mut player, fell_back) =
+            Player::open(source, volume, speed, device, cached_gain.unwrap_or(1.))?;
+        send(Event::OutputReady(cached_gain.is_some()));
         if fell_back {
             send(Event::DeviceFallback);
         }

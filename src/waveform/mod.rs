@@ -1,6 +1,9 @@
 pub mod cache;
 
-use crate::audio::decoder::{Result, Source};
+use crate::{
+    audio::decoder::{Result, Source},
+    personalization::{self, CustomTheme},
+};
 use cache::{CacheConfig, CachedOverview};
 use slint::{Rgb8Pixel, SharedPixelBuffer};
 use std::{
@@ -21,6 +24,7 @@ pub struct View {
     pub width: usize,
     pub mini_height: usize,
     pub light: bool,
+    pub colors: Option<[u32; 4]>,
 }
 
 impl Default for View {
@@ -31,6 +35,7 @@ impl Default for View {
             width: 800,
             mini_height: 16,
             light: false,
+            colors: None,
         }
     }
 }
@@ -43,21 +48,22 @@ struct Palette {
     mini_fg: Rgb8Pixel,
 }
 
-fn palette(light: bool) -> Palette {
-    if light {
-        Palette {
-            main_bg: Rgb8Pixel::new(227, 227, 227),
-            main_fg: Rgb8Pixel::new(59, 125, 184),
-            mini_bg: Rgb8Pixel::new(220, 220, 220),
-            mini_fg: Rgb8Pixel::new(136, 142, 150),
-        }
-    } else {
-        Palette {
-            main_bg: Rgb8Pixel::new(37, 37, 37),
-            main_fg: Rgb8Pixel::new(120, 180, 255),
-            mini_bg: Rgb8Pixel::new(60, 60, 60),
-            mini_fg: Rgb8Pixel::new(130, 136, 145),
-        }
+fn palette(light: bool, custom: Option<[u32; 4]>) -> Palette {
+    let values = custom.unwrap_or_else(|| {
+        personalization::wave_colors(&CustomTheme {
+            light,
+            ..Default::default()
+        })
+    });
+    let [main_bg, main_fg, mini_bg, mini_fg] = values.map(|value| {
+        let [r, g, b, _] = value.to_be_bytes();
+        Rgb8Pixel::new(r, g, b)
+    });
+    Palette {
+        main_bg,
+        main_fg,
+        mini_bg,
+        mini_fg,
     }
 }
 
@@ -161,11 +167,32 @@ impl View {
         self.set_bounds(start, end, min_span);
     }
 
-    pub fn follow(&mut self, position: f64) {
-        if position < self.start || position >= self.start + self.span {
-            let pages = ((position - self.start) / self.span).floor();
-            self.start = (self.start + pages * self.span).clamp(0., 1. - self.span);
+    pub fn contains(&self, position: f64) -> bool {
+        if position < self.start {
+            return false;
         }
+        position < self.start + self.span
+            || (position <= 1. && self.start + self.span >= 1. - f64::EPSILON)
+    }
+
+    pub fn follow(&mut self, position: f64) {
+        let position = position.clamp(0., 1.);
+        if self.span <= 0. || self.contains(position) {
+            return;
+        }
+        let max_start = (1. - self.span).max(0.);
+        let pages = ((position - self.start) / self.span).floor();
+        let mut start = (self.start + pages * self.span).clamp(0., max_start);
+        // Guard against floating-point rounding leaving `position` outside the new page.
+        if position < start {
+            start = position.clamp(0., max_start);
+        } else if position >= start + self.span && start < max_start {
+            start = (start + self.span).min(max_start);
+            if position < start {
+                start = position.clamp(0., max_start);
+            }
+        }
+        self.start = start;
     }
 }
 
@@ -355,7 +382,7 @@ pub fn analyze(
     let mut saved_cache = from_cache;
     let mut interval = Duration::from_millis(24);
     let mut last = Instant::now();
-    let mut last_mini = (0usize, 0usize, false);
+    let mut last_mini = None;
     loop {
         if !complete {
             if let Some(pcm) = source.next()? {
@@ -377,9 +404,9 @@ pub fn analyze(
             continue;
         }
         interval = Duration::from_millis(100);
-        let colors = palette(view.light);
-        let mini_key = (view.width, view.mini_height.max(8), view.light);
-        let mini = if !complete || last_mini != mini_key {
+        let colors = palette(view.light, view.colors);
+        let mini_key = (view.width, view.mini_height.max(8), view.light, view.colors);
+        let mini = if !complete || last_mini != Some(mini_key) {
             Some(render(
                 &overview.bars(View {
                     width: view.width,
@@ -394,7 +421,7 @@ pub fn analyze(
             None
         };
         if complete {
-            last_mini = mini_key;
+            last_mini = Some(mini_key);
         }
         let bars = if complete
             && (view.span * (info.frames as f64 / overview.frames_per_peak as f64)
@@ -407,7 +434,7 @@ pub fn analyze(
                 None => {
                     let Some(new) = next else { return Ok(()) };
                     view = new;
-                    last_mini = (0, 0, false);
+                    last_mini = None;
                     continue;
                 }
             }
@@ -674,6 +701,57 @@ mod tests {
     }
 
     #[test]
+    fn deep_zoom_continuous_follow_never_detaches() {
+        let rate = 48_000u64;
+        let total_seconds = 3600.0;
+        let total_frames = (total_seconds * rate as f64) as u64;
+        let mut view = View {
+            start: 0.75,
+            span: 0.05 / total_seconds,
+            ..Default::default()
+        };
+        let mut prev_frame = (0.75 * total_frames as f64) as u64;
+        let step_frames = rate / 100; // 10 ms progress ticks
+        let mut page_turns = 0usize;
+        for _ in 0..1500 {
+            let prev = prev_frame as f64 / total_frames as f64;
+            assert!(
+                view.contains(prev),
+                "follow detached at frame {prev_frame} (prev={prev}, start={}, span={})",
+                view.start,
+                view.span
+            );
+            let next_frame = (prev_frame + step_frames).min(total_frames - 1);
+            let next = next_frame as f64 / total_frames as f64;
+            let before = view.start;
+            view.follow(next);
+            if view.start != before {
+                page_turns += 1;
+            }
+            assert!(
+                view.contains(next),
+                "new page excluded position at frame {next_frame} (next={next}, start={}, span={})",
+                view.start,
+                view.span
+            );
+            prev_frame = next_frame;
+        }
+        assert!(page_turns >= 250);
+
+        // Exact right-edge hits across arbitrary tiny spans must always keep the playhead in view.
+        for i in 1..200 {
+            let mut v = View {
+                start: 0.5 + i as f64 * 0.0017,
+                span: 1.0 / (36_000.0 + i as f64 * 13.0),
+                ..Default::default()
+            };
+            let edge = v.start + v.span;
+            v.follow(edge);
+            assert!(v.contains(edge), "edge {edge} missed at iteration {i}");
+        }
+    }
+
+    #[test]
     fn analyze_saves_and_reuses_cache_and_recovers_from_corrupt_file() {
         use std::{
             fs,
@@ -779,20 +857,25 @@ mod tests {
             light: true,
             ..dark_view
         };
+        let custom_view = View {
+            colors: Some([0x030507ff, 0xaaccddff, 0x17395bff, 0xcececeff]),
+            ..light_view
+        };
         tx.send(dark_view).unwrap();
         let mut hold = Some(tx);
         let mut themed = Vec::new();
         analyze(&wav_path, rx, None, epoch, |img| {
-            if img.complete && themed.iter().all(|prev: &Images| !prev.view.light) {
-                if !img.view.light {
-                    if let Some(sender) = hold.as_ref() {
-                        let _ = sender.send(light_view);
-                    }
-                } else {
+            if img.complete {
+                if img.view == custom_view {
                     hold.take();
+                } else if let Some(sender) = hold.as_ref() {
+                    let next = if img.view == dark_view {
+                        light_view
+                    } else {
+                        custom_view
+                    };
+                    sender.send(next).unwrap();
                 }
-            } else if img.view.light {
-                hold.take();
             }
             themed.push(img);
         })
@@ -803,17 +886,23 @@ mod tests {
             .unwrap();
         let light_img = themed
             .iter()
-            .find(|img| img.complete && img.view.light)
+            .find(|img| img.complete && img.view == light_view)
             .unwrap();
-        assert_eq!(dark_img.main.as_slice()[0], palette(false).main_bg);
-        assert_eq!(light_img.main.as_slice()[0], palette(true).main_bg);
+        assert_eq!(dark_img.main.as_slice()[0], palette(false, None).main_bg);
+        assert_eq!(light_img.main.as_slice()[0], palette(true, None).main_bg);
         assert_eq!(
             dark_img.mini.as_ref().unwrap().as_slice()[0],
-            palette(false).mini_bg
+            palette(false, None).mini_bg
         );
         assert_eq!(
             light_img.mini.as_ref().unwrap().as_slice()[0],
-            palette(true).mini_bg
+            palette(true, None).mini_bg
+        );
+        let custom_img = themed.iter().find(|img| img.view == custom_view).unwrap();
+        assert_eq!(custom_img.main.as_slice()[0], Rgb8Pixel::new(3, 5, 7));
+        assert_eq!(
+            custom_img.mini.as_ref().unwrap().as_slice()[0],
+            Rgb8Pixel::new(23, 57, 91)
         );
 
         let _ = fs::remove_dir_all(&dir);

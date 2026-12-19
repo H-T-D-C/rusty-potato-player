@@ -1,4 +1,5 @@
 use crate::hotkeys::{ACTIONS, Hotkeys};
+use crate::personalization::{COLORS, CustomTheme};
 use crate::waveform::cache::{DEFAULT_LIMIT_BYTES, DEFAULT_THRESHOLD_MS};
 use std::{
     fs, io,
@@ -13,6 +14,7 @@ pub enum ThemeMode {
     Light,
     Dark,
     System,
+    Custom,
 }
 
 impl ThemeMode {
@@ -21,6 +23,7 @@ impl ThemeMode {
             Self::Light => "light",
             Self::Dark => "dark",
             Self::System => "system",
+            Self::Custom => "custom",
         }
     }
 
@@ -29,6 +32,7 @@ impl ThemeMode {
             "light" => Some(Self::Light),
             "dark" => Some(Self::Dark),
             "system" => Some(Self::System),
+            "custom" => Some(Self::Custom),
             _ => None,
         }
     }
@@ -38,6 +42,7 @@ impl ThemeMode {
             Self::Light => 0,
             Self::Dark => 1,
             Self::System => 2,
+            Self::Custom => 3,
         }
     }
 
@@ -45,6 +50,7 @@ impl ThemeMode {
         match index {
             0 => Self::Light,
             1 => Self::Dark,
+            3 => Self::Custom,
             _ => Self::System,
         }
     }
@@ -52,7 +58,7 @@ impl ThemeMode {
     pub fn resolve_light(self, os_is_light: bool) -> bool {
         match self {
             Self::Light => true,
-            Self::Dark => false,
+            Self::Dark | Self::Custom => false,
             Self::System => os_is_light,
         }
     }
@@ -63,6 +69,11 @@ pub struct Settings {
     // [general]
     pub language: String,
     pub theme: ThemeMode,
+    pub font_family: String,
+    pub font_scale: i32,
+    pub custom_theme: Option<CustomTheme>,
+    pub always_on_top: bool,
+    pub normalize: bool,
     pub restore_volume: bool,
     pub restore_speed: bool,
     pub restore_loop_track: bool,
@@ -103,6 +114,11 @@ impl Default for Settings {
         Self {
             language: crate::i18n::SYSTEM_LANGUAGE.into(),
             theme: ThemeMode::System,
+            font_family: String::new(),
+            font_scale: 100,
+            custom_theme: None,
+            always_on_top: false,
+            normalize: false,
             restore_volume: true,
             restore_speed: true,
             restore_loop_track: true,
@@ -325,6 +341,77 @@ pub fn parse(text: &str) -> LoadOutcome {
         match item.as_str().and_then(crate::i18n::normalize_code) {
             Some(code) => settings.language = code,
             None => invalid.push("general.language"),
+        }
+    }
+    read_bool(
+        &doc,
+        "general",
+        "always_on_top",
+        "general.always_on_top",
+        &mut settings.always_on_top,
+        &mut invalid,
+    );
+    read_bool(
+        &doc,
+        "audio",
+        "normalize",
+        "audio.normalize",
+        &mut settings.normalize,
+        &mut invalid,
+    );
+    if let Some(item) = section_item(&doc, "general", "font_family", &mut invalid) {
+        if let Some(name) = item.as_str() {
+            settings.font_family = name.trim().to_owned();
+        } else {
+            invalid.push("general.font_family");
+        }
+    }
+    read_i32(
+        &doc,
+        "general",
+        "font_scale_percent",
+        "general.font_scale_percent",
+        90..=110,
+        &mut settings.font_scale,
+        &mut invalid,
+    );
+    if doc.contains_key("custom_theme") {
+        let light = match section_item(&doc, "custom_theme", "base", &mut invalid).map(Item::as_str)
+        {
+            Some(Some("light")) => true,
+            None | Some(Some("dark")) => false,
+            _ => {
+                invalid.push("custom_theme.base");
+                false
+            }
+        };
+        let mut custom = CustomTheme {
+            light,
+            ..Default::default()
+        };
+        if let Some(item) = section_item(&doc, "custom_theme", "colors", &mut invalid) {
+            if let Some(colors) = item.as_table_like() {
+                for spec in COLORS {
+                    if let Some(item) = colors.get(spec.key) {
+                        match item.as_str().and_then(|text| spec.parse(text)) {
+                            Some(value) if value != spec.base(light) => {
+                                custom.colors.insert(spec.key.to_owned(), value);
+                            }
+                            Some(_) => {}
+                            None => {
+                                if !invalid.contains(&"custom_theme.colors") {
+                                    invalid.push("custom_theme.colors");
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                invalid.push("custom_theme.colors");
+            }
+        }
+        if doc["custom_theme"].get("base").is_some() || !custom.colors.is_empty() {
+            settings.custom_theme = Some(custom);
         }
     }
     if let Some(item) = section_item(&doc, "general", "theme", &mut invalid) {
@@ -682,7 +769,93 @@ fn write_if<T: PartialEq>(
 
 fn apply_diff(doc: &mut DocumentMut, initial: &Settings, current: &Settings) -> io::Result<bool> {
     let mut changed = false;
+    write_if(
+        doc,
+        "general",
+        "font_family",
+        &initial.font_family,
+        &current.font_family,
+        |v| Value::from(v.as_str()),
+        &mut changed,
+    )?;
+    write_if(
+        doc,
+        "general",
+        "font_scale_percent",
+        &initial.font_scale,
+        &current.font_scale,
+        |&v| Value::from(i64::from(v)),
+        &mut changed,
+    )?;
+    if initial.custom_theme != current.custom_theme {
+        if let Some(custom) = &current.custom_theme {
+            let base = if custom.light { "light" } else { "dark" };
+            if initial
+                .custom_theme
+                .as_ref()
+                .is_none_or(|previous| previous.light != custom.light)
+            {
+                set_value(doc, "custom_theme", "base", Value::from(base))?;
+            }
+        } else if let Some(table) = doc
+            .get_mut("custom_theme")
+            .and_then(Item::as_table_like_mut)
+        {
+            table.remove("base");
+        }
+        for spec in COLORS {
+            let before = initial
+                .custom_theme
+                .as_ref()
+                .and_then(|p| p.colors.get(spec.key));
+            let after = current
+                .custom_theme
+                .as_ref()
+                .and_then(|p| p.colors.get(spec.key));
+            if before == after {
+                continue;
+            }
+            let theme = doc["custom_theme"]
+                .as_table_like_mut()
+                .ok_or_else(|| io::Error::other("Invalid custom_theme table"))?;
+            if let Some(&value) = after {
+                if !theme.contains_key("colors") {
+                    theme.insert("colors", Item::Table(Table::new()));
+                }
+                let colors = theme
+                    .get_mut("colors")
+                    .and_then(Item::as_table_like_mut)
+                    .ok_or_else(|| io::Error::other("Invalid custom_theme.colors table"))?;
+                let mut value = Value::from(spec.format(value));
+                if let Some(old) = colors.get(spec.key).and_then(Item::as_value) {
+                    *value.decor_mut() = old.decor().clone();
+                }
+                colors.insert(spec.key, Item::Value(value));
+            } else if let Some(colors) = theme.get_mut("colors").and_then(Item::as_table_like_mut) {
+                colors.remove(spec.key);
+            }
+        }
+        changed = true;
+    }
     // [general]
+    write_if(
+        doc,
+        "general",
+        "always_on_top",
+        &initial.always_on_top,
+        &current.always_on_top,
+        |&v| Value::from(v),
+        &mut changed,
+    )?;
+    write_if(
+        doc,
+        "audio",
+        "normalize",
+        &initial.normalize,
+        &current.normalize,
+        |&v| Value::from(v),
+        &mut changed,
+    )?;
     write_if(
         doc,
         "general",
@@ -1299,7 +1472,15 @@ cache_limit_bytes = -1
         assert_eq!(initial.cache_limit_bytes, 3 * 1024 * 1024);
         let next = Settings {
             language: "en_us".into(),
-            theme: ThemeMode::Light,
+            theme: ThemeMode::Custom,
+            font_family: "Arial".into(),
+            font_scale: 110,
+            custom_theme: Some(CustomTheme {
+                light: true,
+                colors: [("wave_fg".into(), 0x123456ff)].into(),
+            }),
+            always_on_top: true,
+            normalize: true,
             restore_volume: false,
             restore_speed: false,
             restore_loop_track: false,
@@ -1357,6 +1538,53 @@ cache_limit_bytes = -1
         assert_eq!(read_hotkeys(&doc), Some(current.hotkeys));
         assert!(doc.to_string().contains("play = \"Space\" # custom"));
         assert!(doc.to_string().contains("unknown = \"value\""));
+    }
+
+    #[test]
+    fn normalization_and_window_level_are_opt_in() {
+        for input in ["", "[audio]\nnormalize=1\n[general]\nalways_on_top='yes'"] {
+            let loaded = parse(input);
+            assert!(!loaded.settings.normalize && !loaded.settings.always_on_top);
+            assert_eq!(loaded.notice.is_some(), !input.is_empty());
+        }
+    }
+
+    #[test]
+    fn custom_theme_updates_only_edited_colors_and_can_reset() {
+        let text = "[general]\ntheme = 'custom'\n[custom_theme]\nbase = 'light'\n[custom_theme.colors]\nwave_fg = '#123456' # keep this\nfuture_color = '#111111'\nloop_fill = '#ABCDEF40'\n";
+        let mut doc = text.parse::<DocumentMut>().unwrap();
+        let before = parse(text).settings;
+        let mut after = before.clone();
+        let palette = after.custom_theme.as_mut().unwrap();
+        palette.colors.insert("wave_fg".into(), 0x334455ff);
+        palette.colors.remove("loop_fill");
+        assert!(apply_diff(&mut doc, &before, &after).unwrap());
+        let serialized = doc.to_string();
+        assert!(serialized.contains("# keep this"));
+        assert!(serialized.contains("future_color"));
+        assert!(!serialized.contains("loop_fill"));
+        assert_eq!(parse(&serialized).settings, after);
+
+        let restored = Settings {
+            custom_theme: None,
+            theme: ThemeMode::System,
+            ..after.clone()
+        };
+        assert!(apply_diff(&mut doc, &after, &restored).unwrap());
+        assert_eq!(parse(&doc.to_string()).settings, restored);
+        assert!(doc.to_string().contains("future_color"));
+    }
+
+    #[test]
+    fn invalid_custom_values_fall_back_individually() {
+        let loaded = parse(
+            "[general]\ntheme = 'custom'\n[custom_theme]\nbase = 'broken'\n[custom_theme.colors]\nwave_fg = '#ABCDEF12'\nloop_fill = '#ABCDEF12'\n",
+        );
+        let theme = loaded.settings.custom_theme.unwrap();
+        assert!(!theme.light);
+        assert!(!theme.colors.contains_key("wave_fg"));
+        assert_eq!(theme.colors["loop_fill"], 0xabcdef12);
+        assert!(loaded.notice.is_some());
     }
 
     #[test]
