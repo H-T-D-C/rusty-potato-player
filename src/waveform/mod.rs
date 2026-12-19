@@ -52,6 +52,24 @@ impl View {
         self.span = span;
     }
 
+    /// Zooms to `self.span * factor` while placing `focus` (0..=1) at `anchor`
+    /// (e.g. `0.25` for one quarter from the left edge) within the visible view,
+    /// clamped to `[0, 1]`.
+    pub fn zoom_at(
+        &mut self,
+        factor: f64,
+        focus: f64,
+        anchor: f64,
+        seconds: f64,
+        min_view_seconds: f64,
+    ) {
+        let span = (self.span * factor).clamp(Self::min_span(seconds, min_view_seconds), 1.);
+        let focus = focus.clamp(0., 1.);
+        let anchor = anchor.clamp(0., 1.);
+        self.start = (focus - span * anchor).clamp(0., 1. - span);
+        self.span = span;
+    }
+
     pub fn pan_from(&mut self, anchor_start: f64, anchor_span: f64, delta: f64) {
         let span = anchor_span.clamp(0., 1.);
         self.span = span;
@@ -520,6 +538,36 @@ mod tests {
             assert!(
                 (actual_s - exp_s).abs() < EPS && (actual_e - exp_e).abs() < EPS,
                 "zoom case total={total} [{s0}, +{w}] x{factor}: got [{actual_s}, {actual_e}], expected [{exp_s}, {exp_e}]"
+            );
+            assert!(v.start >= 0.0 && v.start + v.span <= 1.0 + 1e-12);
+        }
+
+        // Playhead-anchored zoom at 1/4 from the left edge:
+        // (track_sec, init_span_sec, pos_sec, factor, min_sec, exp_start_sec, exp_end_sec)
+        let anchor_cases = [
+            // 100s track, full -> 50s width with playhead at 40s -> 40 - 12.5 = 27.5..77.5s
+            (100.0, 100.0, 40.0, 0.5, 1.0, 27.5, 77.5),
+            // Zoom in near start (pos=2s, new span=20s -> 2 - 5 = -3 -> clamped to 0..20s)
+            (100.0, 40.0, 2.0, 0.5, 1.0, 0.0, 20.0),
+            // Zoom in near end (pos=95s, new span=20s -> 95 - 5 = 90 -> clamped to 80..100s)
+            (100.0, 40.0, 95.0, 0.5, 1.0, 80.0, 100.0),
+            // Zoom out from 20s -> 40s with playhead at 50s -> 50 - 10 = 40..80s
+            (100.0, 20.0, 50.0, 2.0, 1.0, 40.0, 80.0),
+            // Deep zoom clamps to min_view = 1s at pos=60s -> 59.75..60.75s
+            (100.0, 20.0, 60.0, 0.001, 1.0, 59.75, 60.75),
+        ];
+        for (total, w, pos, factor, min_s, exp_s, exp_e) in anchor_cases {
+            let mut v = View {
+                start: 0.0,
+                span: w / total,
+                ..Default::default()
+            };
+            v.zoom_at(factor, pos / total, 0.25, total, min_s);
+            let actual_s = v.start * total;
+            let actual_e = (v.start + v.span) * total;
+            assert!(
+                (actual_s - exp_s).abs() < EPS && (actual_e - exp_e).abs() < EPS,
+                "zoom_at case total={total} w={w} pos={pos} x{factor}: got [{actual_s}, {actual_e}], expected [{exp_s}, {exp_e}]"
             );
             assert!(v.start >= 0.0 && v.start + v.span <= 1.0 + 1e-12);
         }

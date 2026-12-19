@@ -28,6 +28,7 @@ pub struct Settings {
     pub speed_step_percent: i32,
     // [waveform]
     pub waves: bool,
+    pub range_percent: bool,
     pub min_view_ms: u32,
     pub zoom_factor_x100: u32,
     pub scroll_ms: u32,
@@ -58,6 +59,7 @@ impl Default for Settings {
             volume_step_wheel: 1,
             speed_step_percent: 5,
             waves: true,
+            range_percent: false,
             min_view_ms: 1_000,
             zoom_factor_x100: 200,
             scroll_ms: 200,
@@ -345,6 +347,14 @@ pub fn parse(text: &str) -> LoadOutcome {
         "visible",
         "waveform.visible",
         &mut settings.waves,
+        &mut invalid,
+    );
+    read_bool(
+        &doc,
+        "waveform",
+        "range_percent",
+        "waveform.range_percent",
+        &mut settings.range_percent,
         &mut invalid,
     );
     read_seconds_ms(
@@ -665,6 +675,15 @@ fn apply_diff(doc: &mut DocumentMut, initial: &Settings, current: &Settings) -> 
         "visible",
         &initial.waves,
         &current.waves,
+        |&v| Value::from(v),
+        &mut changed,
+    )?;
+    write_if(
+        doc,
+        "waveform",
+        "range_percent",
+        &initial.range_percent,
+        &current.range_percent,
         |&v| Value::from(v),
         &mut changed,
     )?;
@@ -1069,6 +1088,7 @@ cache_limit_bytes = -1
             volume_step_wheel: 2,
             speed_step_percent: 10,
             waves: false,
+            range_percent: true,
             min_view_ms: 500,
             zoom_factor_x100: 150,
             scroll_ms: 500,

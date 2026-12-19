@@ -21,6 +21,7 @@ use slint::{
 use std::{
     cell::{Cell, RefCell},
     fs,
+    os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process,
     rc::Rc,
@@ -38,6 +39,22 @@ const COMPACT_HEIGHT: f64 = 160.;
 const MENU_FADE_IN_DELAY: Duration = Duration::from_millis(60);
 const MENU_FADE_IN_TOTAL: Duration = Duration::from_millis(200);
 const MENU_FADE_OUT_DURATION: Duration = Duration::from_millis(500);
+const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+const ZOOM_PLAYHEAD_ANCHOR: f64 = 0.25;
+
+fn file_extension_label(path: &Path) -> String {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::trim)
+        .filter(|ext| !ext.is_empty())
+        .map(|ext| ext.to_ascii_uppercase())
+        .unwrap_or_default()
+}
+
+fn explorer_select_arg(path: &Path) -> String {
+    let cleaned = path.to_string_lossy().replace('"', "");
+    format!("/select,\"{cleaned}\"")
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MenuAnim {
@@ -188,6 +205,7 @@ impl App {
             speed: self.speed,
             loop_track: self.repeat == Repeat::Track,
             waves: ui.get_waves(),
+            range_percent: ui.get_range_percent(),
             logging: ui.get_logging(),
             ..self.prefs.clone()
         }
@@ -454,6 +472,7 @@ impl App {
             volume_step_wheel,
             speed_step_percent,
             waves: win.get_waves(),
+            range_percent: base.range_percent,
             min_view_ms,
             zoom_factor_x100,
             scroll_ms,
@@ -670,6 +689,8 @@ impl App {
                 .as_ref()
                 .into(),
         );
+        ui.set_has_file(true);
+        ui.set_format_ext("".into());
         ui.set_ready(false);
         ui.set_playing(false);
         ui.set_position(0.);
@@ -790,6 +811,9 @@ impl App {
                     self.info = Some(info);
                     if !tags.title.is_empty() {
                         ui.set_track(tags.title.into());
+                        ui.set_format_ext(file_extension_label(&self.path).into());
+                    } else {
+                        ui.set_format_ext("".into());
                     }
                     ui.set_artist(tags.artist.into());
                     let seconds = info.frames / info.rate as u64;
@@ -1145,27 +1169,82 @@ impl App {
                     let scroll = self.prefs.scroll_ms as f64 / 1000.;
                     let zoom_ratio = (self.prefs.zoom_factor_x100 as f64 / 100.).max(1.1);
                     let min_view = self.prefs.min_view_ms as f64 / 1000.;
+                    let pos = self.state.frame as f64 / info.frames.max(1) as f64;
                     match cmd {
                         "left" | "right" => {
                             let delta = if cmd == "left" { -scroll } else { scroll };
                             self.view.start =
                                 (self.view.start + delta / seconds).clamp(0., 1. - self.view.span);
                         }
-                        _ => self.view.zoom(
-                            match cmd {
-                                "zoom-in" => 1. / zoom_ratio,
-                                "zoom-out" => zoom_ratio,
-                                _ => seconds.max(1.),
-                            },
-                            seconds,
-                            min_view,
-                        ),
+                        "zoom-in" => {
+                            self.view.zoom_at(
+                                1. / zoom_ratio,
+                                pos,
+                                ZOOM_PLAYHEAD_ANCHOR,
+                                seconds,
+                                min_view,
+                            );
+                        }
+                        "zoom-out" => {
+                            self.view.zoom_at(
+                                zoom_ratio,
+                                pos,
+                                ZOOM_PLAYHEAD_ANCHOR,
+                                seconds,
+                                min_view,
+                            );
+                        }
+                        _ => self.view.zoom(seconds.max(1.), seconds, min_view),
                     }
                     self.refresh(ui);
                 }
             }
+            "open-location" => self.open_file_location(ui),
+            "open-terminal" => self.open_file_terminal(ui),
             "noop" => {}
             _ => {}
+        }
+    }
+
+    fn open_file_location(&self, ui: &Player) {
+        if self.path.as_os_str().is_empty() {
+            return;
+        }
+        let result = if self.path.exists() {
+            process::Command::new("explorer.exe")
+                .raw_arg(explorer_select_arg(&self.path))
+                .spawn()
+        } else if let Some(dir) = self.path.parent().filter(|p| p.exists()) {
+            process::Command::new("explorer.exe").arg(dir).spawn()
+        } else {
+            ui.set_notice("ファイルの場所が見つかりません".into());
+            return;
+        };
+        if result.is_err() {
+            ui.set_notice("ファイルの場所を開けませんでした".into());
+        }
+    }
+
+    fn open_file_terminal(&self, ui: &Player) {
+        if self.path.as_os_str().is_empty() {
+            return;
+        }
+        let Some(dir) = self.path.parent().filter(|p| p.exists()) else {
+            ui.set_notice("ファイルの場所が見つかりません".into());
+            return;
+        };
+        let launched = process::Command::new("wt.exe")
+            .arg("-d")
+            .arg(dir)
+            .spawn()
+            .or_else(|_| {
+                process::Command::new("powershell.exe")
+                    .current_dir(dir)
+                    .creation_flags(CREATE_NEW_CONSOLE)
+                    .spawn()
+            });
+        if launched.is_err() {
+            ui.set_notice("ターミナルを開けませんでした".into());
         }
     }
 
@@ -1392,6 +1471,7 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
     ui.set_muted(init_muted);
     ui.set_speed_label(format!("{:.2}x", init_speed as f64 / 100.).into());
     ui.set_waves(initial.waves);
+    ui.set_range_percent(initial.range_percent);
     ui.set_minimap_visible(initial.minimap_visible);
     ui.set_minimap_height(initial.minimap_height as f32);
 
@@ -1880,6 +1960,17 @@ mod tests {
         assert!((mid - 0.5).abs() < 1e-4);
         assert_eq!(menu_fade_out_opacity(Duration::from_millis(500)), None);
         assert_eq!(menu_fade_out_opacity(Duration::from_millis(750)), None);
+    }
+
+    #[test]
+    fn file_extension_and_explorer_select_helpers_format_paths() {
+        assert_eq!(file_extension_label(Path::new("track.mp3")), "MP3");
+        assert_eq!(file_extension_label(Path::new("C:/Music/曲.Flac")), "FLAC");
+        assert_eq!(file_extension_label(Path::new("no_extension")), "");
+        assert_eq!(
+            explorer_select_arg(Path::new(r"C:\My Music\sample track.wav")),
+            r#"/select,"C:\My Music\sample track.wav""#
+        );
     }
 
     #[test]

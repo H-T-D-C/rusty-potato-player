@@ -4,7 +4,7 @@ Rusty Potato Player is a lightweight, portable music player for Windows x64. Thi
 
 The prototype plays local WAV (PCM), MP3, FLAC, and Ogg Vorbis files in mono or stereo. It supports waveform zoom, seeking, single-track repeat, A–B looping, and playback from 0.25× to 2× with a corresponding change in pitch.
 
-The player shows the track title and artist when available. If the title is missing, it keeps the file name. The average audio bitrate appears after the full waveform scan. Opening a track with the waveform hidden skips that scan.
+The player shows the file name with extension, or the metadata title when present (in which case the uppercase file extension is shown in the details line alongside artist, bitrate, sample rate, and channel count). The average audio bitrate appears after the full waveform scan. Opening a track with the waveform hidden skips that scan.
 
 ## Run on Windows
 
@@ -20,7 +20,7 @@ cargo run --release -- "C:\Music\track.flac"
 | Left / Right, `,` / `.` | Seek by 5 seconds / nudge by 0.1 seconds |
 | A / D, S | Decrease or increase speed, reset to 1× |
 | Up / Down, M | Adjust volume, toggle mute |
-| Ctrl + wheel over the waveform | Zoom around the center of the visible range |
+| Ctrl + wheel / Ctrl + `+`, `-`, `0` | Zoom keeping the playhead at 1/4 from the left / reset to full track |
 | Drag minimap handles / frame | Resize or pan the visible range (drag outside the frame to seek) |
 | Shift + drag on the main waveform | Set an A–B loop in either direction |
 | I, O | Mark A at the current position, then mark B and return to A |
@@ -30,6 +30,6 @@ cargo run --release -- "C:\Music\track.flac"
 
 Loop controls are also available under **再生 → ループ設定**. While an A–B loop is active, seeks stay between A and the last frame before B. Home returns to A and End stops there. Opening a different file clears the range.
 
-The file picker skips adding tracks to Windows Recent Items. Top-bar menus open with a 0.2 s hover fade-in (60 ms hidden + 140 ms ramp, non-interactive until complete and canceled if the pointer leaves early, or immediate on click), switch instantly while active, expand submenus (**再生 → ループ設定**, **表示 → 波形 / モード**, **その他 → 出力機器**) side by side on hover, and fade out over 0.5 s when the pointer leaves (restoring immediately if re-entered). Window controls under **表示** include always on top, lock window size, waveform visibility/zoom, and fullscreen (`Esc` to exit), alongside 8-way window resizing and minimize/maximize/close title-bar buttons. Choose an output device under **その他 → 出力機器**, or open **ファイル → 設定…** to configure startup restore options, output device, seek/volume/speed steps, waveform zoom/minimap layout, selective `.wfp` waveform caching (default: scans taking at least 1.0 second, up to 3 MiB, oldest evicted first, with usage display and manual clear), optional timing logs (`data/logs/`), and shortcuts to open the portable `data/` folder or `settings.toml`. The default output follows Windows default changes and reconnections, and a disconnected preferred device falls back to the Windows default and automatically restores when reconnected. Preferences are saved in `data/settings.toml` next to the executable while preserving comments.
+The file picker skips adding tracks to Windows Recent Items, and **ファイル** also offers **ファイルの場所を開く** (Explorer) and **ターミナルで開く** for the loaded track. Top-bar menus open with a 0.2 s hover fade-in (60 ms hidden + 140 ms ramp, non-interactive until complete and canceled if the pointer leaves early, or immediate on click), switch instantly while active, expand submenus (**再生 → ループ設定**, **表示 → 波形 / モード**, **その他 → 出力機器**) side by side on hover, and fade out over 0.5 s when the pointer leaves (restoring immediately if re-entered). Clicking the visible range label below the minimap switches between seconds and percentage and persists the choice across restarts. Window controls under **表示** include always on top, lock window size, waveform visibility/zoom, and fullscreen (`Esc` to exit), alongside 8-way window resizing and minimize/maximize/close title-bar buttons. Choose an output device under **その他 → 出力機器**, or open **ファイル → 設定…** to configure startup restore options, output device, seek/volume/speed steps, waveform zoom/minimap layout, selective `.wfp` waveform caching (default: scans taking at least 1.0 second, up to 3 MiB, oldest evicted first, with usage display and manual clear), optional timing logs (`data/logs/`), and shortcuts to open the portable `data/` folder or `settings.toml`. The default output follows Windows default changes and reconnections, and a disconnected preferred device falls back to the Windows default and automatically restores when reconnected. Preferences are saved in `data/settings.toml` next to the executable while preserving comments.
 
 Editable hotkeys, themes, language switching, and recent files are planned for later compatibility milestones. See the [design notes in Japanese](PLAN.md) and [resampling benchmark results](docs/resampling.md).

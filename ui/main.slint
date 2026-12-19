@@ -7,6 +7,21 @@ struct MenuEntry {
     checked: bool,
     sep: bool,
     submenu: bool,
+    disabled: bool,
+}
+
+component CheckMark inherits Path {
+    width: 11px;
+    height: 9px;
+    viewbox-width: 11;
+    viewbox-height: 9;
+    stroke: #76ee76;
+    stroke-width: 1.9px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    MoveTo { x: 1.2; y: 4.8; }
+    LineTo { x: 4.3; y: 7.8; }
+    LineTo { x: 9.8; y: 1.4; }
 }
 
 component Label inherits Text {
@@ -71,6 +86,7 @@ export component Player inherits Window {
     default-font-family: "Yu Gothic UI";
     in property <string> track: "再生するファイルがありません";
     in property <string> artist;
+    in property <string> format-ext;
     in property <int> kbps;
     in property <string> channels;
     in property <string> info: "ここにドロップ、または Ctrl+O";
@@ -78,9 +94,11 @@ export component Player inherits Window {
     in property <string> elapsed: "00:00";
     in property <string> duration: "00:00";
     in property <string> range-label;
+    in-out property <bool> range-percent;
     in property <string> speed-label: "1.00x";
     in property <bool> long-track;
     in property <bool> logging;
+    in property <bool> has-file;
     in property <bool> ready;
     in property <bool> playing;
     in property <bool> muted;
@@ -115,7 +133,6 @@ export component Player inherits Window {
     private property <length> base-height: !root.waves ? 160px : root.minimap-visible ? (214px + root.minimap-height) : 212px;
     private property <length> side: long-track ? 72px : 48px;
     out property <length> plot-width: self.width - 2 * side;
-    private property <bool> percent;
     private property <bool> can-resize: !root.is-maximized && !root.is-fullscreen && !root.size-locked;
 
     private property <bool> top-menu-hovered: false;
@@ -179,6 +196,9 @@ export component Player inherits Window {
             if (e.text == Key.Home) {root.action("home"); return accept;}
             if (e.text == Key.End) {root.action("stop"); return accept;}
             if (e.modifiers.control && e.text == "o") {root.action("open"); return accept;}
+            if (e.modifiers.control && (e.text == "+" || e.text == "=" || e.text == ";")) {root.action("zoom-in"); return accept;}
+            if (e.modifiers.control && e.text == "-") {root.action("zoom-out"); return accept;}
+            if (e.modifiers.control && e.text == "0") {root.action("full"); return accept;}
             if (e.text == "m") {root.action("mute"); return accept;}
             if (e.text == "w") {root.action("waves"); return accept;}
             if (e.text == "l") {root.action("loop"); return accept;}
@@ -318,7 +338,7 @@ export component Player inherits Window {
     Label {x: 9px; y: 30px; height: 20px; width: parent.width - 18px; text: root.track; font-size: 15px; font-weight: 600; color: #ffffff;}
     Rectangle {
         x: 9px; y: 50px; height: 17px;
-        width: root.waves && root.ready ? (parent.width - 164px) / 2 - 14px : parent.width - 18px;
+        width: parent.width - 18px;
         private property <length> available: self.width - details.preferred-width - 12px;
         artist-label := Label {
             x: 0px;
@@ -332,8 +352,10 @@ export component Player inherits Window {
         details := Label {
             x: artist-label.width > 0px ? artist-label.width + 12px : 0px;
             width: parent.width - self.x;
-            text: (root.kbps > 0 ? root.kbps + " kbps | " : "") + root.info
-                + (root.channels != "" && (root.artist == "" || parent.width >= 230px) ? " | " + root.channels : "");
+            text: (root.format-ext != "" ? root.format-ext + " | " : "")
+                + (root.kbps > 0 ? root.kbps + " kbps | " : "")
+                + root.info
+                + (root.channels != "" ? " | " + root.channels : "");
             color: #e2e2e2;
         }
     }
@@ -368,12 +390,6 @@ export component Player inherits Window {
                 return accept;
             }
         }
-    }
-    if waves && ready: Label {
-        x: (parent.width - 164px) / 2; y: 50px; width: 164px; height: 17px;
-        text: root.percent ? "表示範囲: " + round(root.span * 1000)/10 + "%" : root.range-label;
-        horizontal-alignment: center; font-size: 11px; color: #e2e2e2;
-        TouchArea {clicked => {root.percent = !root.percent;}}
     }
 
     // Seek bar
@@ -451,10 +467,31 @@ export component Player inherits Window {
         }
     }
 
+    // Visible range label (below minimap, click to toggle seconds / percent)
+    if waves && ready: Label {
+        x: (parent.width - 180px) / 2;
+        y: seek.y + (root.show-minimap ? (root.minimap-height + 24px) : 22px);
+        width: 180px;
+        height: 16px;
+        text: root.range-percent ? "表示範囲: " + round(root.span * 1000) / 10 + "%" : root.range-label;
+        horizontal-alignment: center;
+        font-size: 11px;
+        color: #e2e2e2;
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.range-percent = !root.range-percent; }
+        }
+    }
+
     // Notice / A-B loop stamp
     Label {
-        x: 9px; y: seek.y + (root.show-minimap ? (root.minimap-height + 26px) : 28px); width: root.width - 18px;
-        height: 18px; color: root.notice != "" || root.range-active || root.loop-b < 0 ? #ffbf82 : #e0e0e0;
+        x: 9px;
+        y: root.waves && root.ready
+            ? seek.y + (root.show-minimap ? (root.minimap-height + 40px) : 38px)
+            : seek.y + (root.show-minimap ? (root.minimap-height + 26px) : 26px);
+        width: root.width - 18px;
+        height: 16px;
+        color: root.notice != "" || root.range-active || root.loop-b < 0 ? #ffbf82 : #e0e0e0;
         text: root.notice != "" ? root.notice : root.loop-info;
         horizontal-alignment: root.notice != "" ? left : center;
     }
@@ -474,11 +511,28 @@ export component Player inherits Window {
         Button { x: parent.width / 2 - 12px; width: 82px; caption: root.range-active ? "ループ: A–B" : root.looping ? "ループ: 1曲" : "ループ: オフ"; hit => {root.action("loop");} }
         Rectangle {
             x: parent.width - 140px; width: 130px;
+            private property <length> thumb-x: 60px * root.volume / 100;
+            private property <bool> thumb-hover:
+                vol-drag.has-hover
+                && vol-drag.mouse-x >= self.thumb-x
+                && vol-drag.mouse-x <= self.thumb-x + 10px
+                && vol-drag.mouse-y >= 5px
+                && vol-drag.mouse-y <= 23px;
             Image {x: 0px; y: 6px; width: 16px; height: 16px; source: root.muted || root.volume == 0 ? @image-url("../assets/icons/speaker_dark_0.png") : root.volume <= 50 ? @image-url("../assets/icons/speaker_dark_1.png") : @image-url("../assets/icons/speaker_dark_2.png");}
-            TouchArea {x: 0px; width: 19px; clicked => {root.action("mute");}}
+            TouchArea {x: 0px; width: 19px; mouse-cursor: pointer; clicked => {root.action("mute");}}
             Rectangle {x: 24px; width: 60px; y: 12px; height: 4px; background: #ddd;}
-            Rectangle {x: 19px + 60px * root.volume / 100; width: 10px; y: 5px; height: 18px; background: #eee; border-color: #888; border-width: 1px;}
-            DragBar {inset: 5px; x: 19px; width: 70px; drag(p,done) => {root.gain(p);} scroll-event(e) => {root.action(e.delta-y > 0px ? "volume-up" : "volume-down"); return accept;}}
+            Rectangle {
+                x: 19px + parent.thumb-x; width: 10px; y: 5px; height: 18px;
+                background: vol-drag.pressed ? #a8a8a8 : parent.thumb-hover ? #bdbdbd : #eeeeee;
+                border-color: vol-drag.pressed ? #ffffff : parent.thumb-hover ? #dddddd : #888888;
+                border-width: 1px;
+            }
+            vol-drag := DragBar {
+                inset: 5px; x: 19px; width: 70px;
+                mouse-cursor: parent.thumb-hover || self.pressed ? pointer : default;
+                drag(p,done) => {root.gain(p);}
+                scroll-event(e) => {root.action(e.delta-y > 0px ? "volume-up" : "volume-down"); return accept;}
+            }
             Label {x: 90px; width: 38px; horizontal-alignment: center; color: #e8e8e8; text: root.volume + "%"; font-size: 11px;}
         }
     }
@@ -542,51 +596,53 @@ export component Player inherits Window {
     // Menu definitions
     private property <[MenuEntry]> items:
         menu == 0 ? [
-            {name: "開く…", shortcut: "Ctrl+O", cmd: "open", checked: false, sep: false, submenu: false},
-            {name: "設定…", shortcut: "", cmd: "settings", checked: false, sep: false, submenu: false},
-            {name: "終了", shortcut: "", cmd: "exit", checked: false, sep: false, submenu: false},
+            {name: "開く…", shortcut: "Ctrl+O", cmd: "open", checked: false, sep: false, submenu: false, disabled: false},
+            {name: "ファイルの場所を開く", shortcut: "", cmd: "open-location", checked: false, sep: false, submenu: false, disabled: !root.has-file},
+            {name: "ターミナルで開く", shortcut: "", cmd: "open-terminal", checked: false, sep: false, submenu: false, disabled: !root.has-file},
+            {name: "設定…", shortcut: "", cmd: "settings", checked: false, sep: false, submenu: false, disabled: false},
+            {name: "終了", shortcut: "", cmd: "exit", checked: false, sep: false, submenu: false, disabled: false},
         ] :
         menu == 1 ? [
-            {name: playing ? "一時停止" : "再生", shortcut: "Space", cmd: "play", checked: false, sep: false, submenu: false},
-            {name: "停止", shortcut: "End", cmd: "stop", checked: false, sep: false, submenu: false},
-            {name: "先頭へ戻る", shortcut: "Home", cmd: "home", checked: false, sep: true, submenu: false},
-            {name: "速度を上げる", shortcut: "D", cmd: "faster", checked: false, sep: true, submenu: false},
-            {name: "速度を下げる", shortcut: "A", cmd: "slower", checked: false, sep: false, submenu: false},
-            {name: "等速に戻す", shortcut: "S", cmd: "normal", checked: false, sep: false, submenu: false},
-            {name: "ループ設定", shortcut: "", cmd: "noop", checked: false, sep: true, submenu: true},
+            {name: playing ? "一時停止" : "再生", shortcut: "Space", cmd: "play", checked: false, sep: false, submenu: false, disabled: false},
+            {name: "停止", shortcut: "End", cmd: "stop", checked: false, sep: false, submenu: false, disabled: false},
+            {name: "先頭へ戻る", shortcut: "Home", cmd: "home", checked: false, sep: true, submenu: false, disabled: false},
+            {name: "速度を上げる", shortcut: "D", cmd: "faster", checked: false, sep: true, submenu: false, disabled: false},
+            {name: "速度を下げる", shortcut: "A", cmd: "slower", checked: false, sep: false, submenu: false, disabled: false},
+            {name: "等速に戻す", shortcut: "S", cmd: "normal", checked: false, sep: false, submenu: false, disabled: false},
+            {name: "ループ設定", shortcut: "", cmd: "noop", checked: false, sep: true, submenu: true, disabled: false},
         ] :
         menu == 2 ? [
-            {name: "常に最前面", shortcut: "", cmd: "always-on-top", checked: root.stay-on-top, sep: false, submenu: false},
-            {name: "ウィンドウサイズ固定", shortcut: "", cmd: "size-locked", checked: root.size-locked, sep: false, submenu: false},
-            {name: "波形", shortcut: "", cmd: "noop", checked: false, sep: false, submenu: true},
-            {name: "モード", shortcut: "", cmd: "noop", checked: false, sep: true, submenu: true},
-            {name: "全画面表示", shortcut: "", cmd: "fullscreen", checked: root.is-fullscreen, sep: false, submenu: false},
+            {name: "常に最前面", shortcut: "", cmd: "always-on-top", checked: root.stay-on-top, sep: false, submenu: false, disabled: false},
+            {name: "ウィンドウサイズ固定", shortcut: "", cmd: "size-locked", checked: root.size-locked, sep: false, submenu: false, disabled: false},
+            {name: "波形", shortcut: "", cmd: "noop", checked: false, sep: false, submenu: true, disabled: false},
+            {name: "モード", shortcut: "", cmd: "noop", checked: false, sep: true, submenu: true, disabled: false},
+            {name: "全画面表示", shortcut: "", cmd: "fullscreen", checked: root.is-fullscreen, sep: false, submenu: false, disabled: false},
         ] :
         menu == 3 ? [
-            {name: "ミュート切替", shortcut: "M", cmd: "mute", checked: root.muted, sep: false, submenu: false},
-            {name: "出力機器", shortcut: "", cmd: "noop", checked: false, sep: true, submenu: true},
-            {name: "バージョン情報", shortcut: "", cmd: "about", checked: false, sep: true, submenu: false},
+            {name: "ミュート切替", shortcut: "M", cmd: "mute", checked: root.muted, sep: false, submenu: false, disabled: false},
+            {name: "出力機器", shortcut: "", cmd: "noop", checked: false, sep: true, submenu: true, disabled: false},
+            {name: "バージョン情報", shortcut: "", cmd: "about", checked: false, sep: true, submenu: false, disabled: false},
         ] :
         [];
 
     private property <[MenuEntry]> sub-items:
         sub-menu == 0 ? [
-            {name: "波形を表示", shortcut: "W", cmd: "waves", checked: root.waves, sep: false, submenu: false},
-            {name: "拡大", shortcut: "", cmd: "zoom-in", checked: false, sep: true, submenu: false},
-            {name: "縮小", shortcut: "", cmd: "zoom-out", checked: false, sep: false, submenu: false},
-            {name: "曲全体を表示", shortcut: "", cmd: "full", checked: false, sep: false, submenu: false},
+            {name: "波形を表示", shortcut: "W", cmd: "waves", checked: root.waves, sep: false, submenu: false, disabled: false},
+            {name: "拡大", shortcut: "", cmd: "zoom-in", checked: false, sep: true, submenu: false, disabled: false},
+            {name: "縮小", shortcut: "", cmd: "zoom-out", checked: false, sep: false, submenu: false, disabled: false},
+            {name: "曲全体を表示", shortcut: "", cmd: "full", checked: false, sep: false, submenu: false, disabled: false},
         ] :
         sub-menu == 1 ? [
-            {name: "ライト", shortcut: "", cmd: "noop", checked: false, sep: false, submenu: false},
-            {name: "ダーク", shortcut: "", cmd: "noop", checked: true, sep: false, submenu: false},
-            {name: "システム", shortcut: "", cmd: "noop", checked: false, sep: false, submenu: false},
+            {name: "ライト", shortcut: "", cmd: "noop", checked: false, sep: false, submenu: false, disabled: false},
+            {name: "ダーク", shortcut: "", cmd: "noop", checked: true, sep: false, submenu: false, disabled: false},
+            {name: "システム", shortcut: "", cmd: "noop", checked: false, sep: false, submenu: false, disabled: false},
         ] :
         sub-menu == 2 ? [
-            {name: "始点 A を設定", shortcut: "I", cmd: "loop-a", checked: false, sep: false, submenu: false},
-            {name: "終点 B を設定", shortcut: "O", cmd: "loop-b", checked: false, sep: false, submenu: false},
-            {name: "ループ切替", shortcut: "L", cmd: "loop", checked: false, sep: true, submenu: false},
-            {name: "1曲ループ", shortcut: "", cmd: "loop-track", checked: root.looping, sep: false, submenu: false},
-            {name: "ループ解除", shortcut: "X", cmd: "loop-clear", checked: false, sep: false, submenu: false},
+            {name: "始点 A を設定", shortcut: "I", cmd: "loop-a", checked: false, sep: false, submenu: false, disabled: false},
+            {name: "終点 B を設定", shortcut: "O", cmd: "loop-b", checked: false, sep: false, submenu: false, disabled: false},
+            {name: "ループ切替", shortcut: "L", cmd: "loop", checked: false, sep: true, submenu: false, disabled: false},
+            {name: "1曲ループ", shortcut: "", cmd: "loop-track", checked: root.looping, sep: false, submenu: false, disabled: false},
+            {name: "ループ解除", shortcut: "X", cmd: "loop-clear", checked: false, sep: false, submenu: false, disabled: false},
         ] :
         [];
 
@@ -628,7 +684,7 @@ export component Player inherits Window {
                         x: 2px; y: 2px + i * 26px; width: parent.width - 4px; height: 26px;
                         border-radius: 2px;
                         background:
-                            (drop-area.has-hover && drop-area.hover-row == i)
+                            (!item.disabled && drop-area.has-hover && drop-area.hover-row == i)
                                 || (root.menu-ready
                                     && ((root.menu == 1 && root.sub-menu == 2 && i == 6)
                                         || (root.menu == 2 && root.sub-menu == 0 && i == 2)
@@ -639,13 +695,9 @@ export component Player inherits Window {
                             x: 8px; y: 0px; width: parent.width - 16px; height: 1px;
                             background: #525252;
                         }
-                        if item.checked: Label {
-                            x: 6px; y: 0px; width: 16px; height: parent.height;
-                            text: "✓";
-                            color: #64c864;
-                            font-size: 13px;
-                            font-weight: 700;
-                            horizontal-alignment: center;
+                        if item.checked: CheckMark {
+                            x: 8px;
+                            y: (parent.height - self.height) / 2;
                         }
                         Label {
                             x: 26px; y: 0px;
@@ -653,7 +705,7 @@ export component Player inherits Window {
                             height: parent.height;
                             text: item.name;
                             font-size: 13px;
-                            color: #ffffff;
+                            color: item.disabled ? #787878 : #ffffff;
                             horizontal-alignment: left;
                         }
                         if item.shortcut != "": Label {
@@ -707,7 +759,7 @@ export component Player inherits Window {
                         }
                         scroll-event => { return reject; }
                         clicked => {
-                            if (self.hover-row >= 0 && self.hover-row < root.items.length) {
+                            if (self.hover-row >= 0 && self.hover-row < root.items.length && !root.items[self.hover-row].disabled) {
                                 root.menu-select(root.items[self.hover-row].cmd);
                             }
                         }
@@ -746,13 +798,9 @@ export component Player inherits Window {
                             x: 8px; y: 0px; width: parent.width - 16px; height: 1px;
                             background: #525252;
                         }
-                        if item.checked: Label {
-                            x: 6px; y: 0px; width: 16px; height: parent.height;
-                            text: "✓";
-                            color: #64c864;
-                            font-size: 13px;
-                            font-weight: 700;
-                            horizontal-alignment: center;
+                        if item.checked: CheckMark {
+                            x: 8px;
+                            y: (parent.height - self.height) / 2;
                         }
                         Label {
                             x: 26px; y: 0px;

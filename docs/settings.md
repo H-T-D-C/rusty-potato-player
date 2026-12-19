@@ -51,7 +51,7 @@
 
 ## 設定ファイルの例
 
-[TOML](https://toml.io/en/v1.0.0) では `[general]`・`[audio]`・`[playback]`・`[waveform]`・`[logging]` の見出しで項目をグループ化する。起動時に読み込み、「その他 → 設定…」の設定画面での適用時および終了時に、変更があった項目だけをコメントを保って保存する。
+[TOML](https://toml.io/en/v1.0.0) では `[general]`・`[audio]`・`[playback]`・`[waveform]`・`[logging]` の見出しで項目をグループ化する。起動時に読み込み、「ファイル → 設定…」の設定画面での適用時および終了時に、変更があった項目だけをコメントを保って保存する。
 
 ```toml
 [general]
@@ -77,6 +77,7 @@ speed_step_percent = 5
 
 [waveform]
 visible = true
+range_percent = false  # true にすると表示範囲を割合（%）で表示
 min_view_seconds = 1.0
 zoom_factor = 2.0
 scroll_seconds = 0.2
