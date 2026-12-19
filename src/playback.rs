@@ -81,6 +81,23 @@ impl Transport {
     }
 }
 
+pub fn position_fraction(input: &str, seconds: f64) -> Result<f64, &'static str> {
+    let input = input.trim();
+    let (number, limit) = match input.strip_suffix(['%', '％']) {
+        Some(value) => (value.trim_end(), 100.),
+        None => (input, seconds),
+    };
+    let value = number.parse::<f64>().map_err(|_| "err.nav_invalid_input")?;
+    if !seconds.is_finite() || seconds <= 0. || !(0. ..=limit).contains(&value) {
+        return Err("err.nav_out_of_range");
+    }
+    Ok(value / limit)
+}
+
+pub fn position_frame(fraction: f64, frames: u64) -> u64 {
+    ((fraction * frames as f64).round() as u64).min(frames.saturating_sub(1))
+}
+
 pub fn step_frame(current: u64, frames: u64, rate: u32, millis: u64, forward: bool) -> u64 {
     if frames == 0 {
         return 0;
@@ -109,6 +126,25 @@ pub fn time(seconds: u64, long: bool) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn numeric_seek_uses_track_duration_and_respects_loop_edges() {
+        let frames = 100 * 48000;
+        let at = |s| position_frame(position_fraction(s, 100.).unwrap(), frames);
+        assert_eq!(at("25%"), 25 * 48000);
+        assert_eq!(at("100%"), frames - 1);
+        let repeat = Repeat::Range(LoopRange::new(100, 200, frames).unwrap(), true);
+        assert_eq!(repeat.limit(at("0")), 100);
+        assert_eq!(repeat.limit(at("25")), 199);
+        assert_eq!(position_fraction(" 12.5 ", 50.), Ok(0.25));
+        assert_eq!(position_fraction("25 ％", 50.), Ok(0.25));
+    }
+
+    #[test]
+    fn numeric_position_rejects_invalid_inputs() {
+        for input in ["", " %", "1%%", "-1", "51", "101%", "NaN", "inf", "1:2"] {
+            assert!(position_fraction(input, 50.).is_err(), "{input}");
+        }
+    }
     use super::*;
 
     #[test]

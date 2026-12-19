@@ -80,6 +80,7 @@ pub fn about(window: &slint::Window) {
 
 pub fn pick(
     window: &slint::Window,
+    filter_name: String,
     logging: bool,
     deliver: impl FnOnce(Result<Option<Selection>>) + Send + 'static,
 ) -> std::io::Result<()> {
@@ -101,7 +102,7 @@ pub fn pick(
                     None,
                     CLSCTX_INPROC_SERVER,
                 ) {
-                    Ok(dialog) => deliver(select(&dialog, HWND(hwnd as _), logging)),
+                    Ok(dialog) => deliver(select(&dialog, HWND(hwnd as _), &filter_name, logging)),
                     Err(err) => deliver(Err(err)),
                 }
                 CoUninitialize();
@@ -110,11 +111,17 @@ pub fn pick(
     Ok(())
 }
 
-fn select(dialog: &IFileOpenDialog, owner: HWND, logging: bool) -> Result<Option<Selection>> {
+fn select(
+    dialog: &IFileOpenDialog,
+    owner: HWND,
+    filter_name: &str,
+    logging: bool,
+) -> Result<Option<Selection>> {
+    let filter_label = HSTRING::from(filter_name);
     let filter = HSTRING::from(format!("*.{}", AUDIO_EXTENSIONS.join(";*.")));
     unsafe {
         dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
-            pszName: w!("音声ファイル"),
+            pszName: PCWSTR(filter_label.as_ptr()),
             pszSpec: PCWSTR(filter.as_ptr()),
         }])?;
         dialog.SetOptions(dialog.GetOptions()? | FOS_DONTADDTORECENT | FOS_FORCEFILESYSTEM)?;

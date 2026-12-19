@@ -1,4 +1,5 @@
-use crate::{Player, settings};
+use crate::{I18n, Player, settings};
+use slint::ComponentHandle;
 use std::{
     fs::{self, File},
     io::{self, Write},
@@ -47,7 +48,8 @@ impl Logger {
                 .is_err()
                 {
                     let _ = ui.upgrade_in_event_loop(|ui| {
-                        ui.set_notice("ログを書き込めません。保存先を確認してください".into())
+                        let msg = ui.global::<I18n>().get_notice_log_write_failed();
+                        ui.set_notice(msg);
                     });
                     break;
                 }

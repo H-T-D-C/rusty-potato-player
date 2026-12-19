@@ -7,9 +7,10 @@ use std::{
 };
 
 const MAGIC: &[u8; 4] = b"RPPW";
-const FORMAT_VERSION: u16 = 1;
+const FORMAT_VERSION: u16 = 2;
 const ALGO_VERSION: u16 = 1;
-const HEADER_LEN: usize = 48;
+const V1_HEADER_LEN: usize = 48;
+const HEADER_LEN: usize = V1_HEADER_LEN + 4;
 pub const MAX_PEAKS: usize = 65_536;
 pub const DEFAULT_LIMIT_BYTES: u64 = 3 * 1024 * 1024;
 pub const DEFAULT_THRESHOLD_MS: u32 = 1_000;
@@ -40,6 +41,7 @@ impl SourceMeta {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CachedOverview {
+    pub kbps: Option<u32>,
     pub total_frames: u64,
     pub sample_rate: u32,
     pub frames_per_peak: u64,
@@ -131,6 +133,7 @@ pub fn encode(meta: SourceMeta, overview: &CachedOverview) -> Option<Vec<u8>> {
     bytes.extend_from_slice(&overview.sample_rate.to_le_bytes());
     bytes.extend_from_slice(&(overview.peaks.len() as u32).to_le_bytes());
     bytes.extend_from_slice(&overview.frames_per_peak.to_le_bytes());
+    bytes.extend_from_slice(&overview.kbps.unwrap_or(0).to_le_bytes());
     bytes.extend_from_slice(&overview.peaks);
     Some(bytes)
 }
@@ -141,12 +144,23 @@ pub fn decode(
     expected_frames: u64,
     expected_rate: u32,
 ) -> Option<CachedOverview> {
-    if bytes.len() < HEADER_LEN || &bytes[0..4] != MAGIC {
+    if bytes.len() < V1_HEADER_LEN || &bytes[0..4] != MAGIC {
         return None;
     }
     let format_ver = u16::from_le_bytes(bytes[4..6].try_into().ok()?);
     let algo_ver = u16::from_le_bytes(bytes[6..8].try_into().ok()?);
-    if format_ver != FORMAT_VERSION || algo_ver != ALGO_VERSION {
+    let (header_len, kbps) = match format_ver {
+        1 => (V1_HEADER_LEN, None),
+        FORMAT_VERSION => {
+            let rate = u32::from_le_bytes(bytes.get(48..HEADER_LEN)?.try_into().ok()?);
+            (
+                HEADER_LEN,
+                (rate > 0 && rate <= i32::MAX as u32).then_some(rate),
+            )
+        }
+        _ => return None,
+    };
+    if algo_ver != ALGO_VERSION {
         return None;
     }
     let file_size = u64::from_le_bytes(bytes[8..16].try_into().ok()?);
@@ -162,7 +176,7 @@ pub fn decode(
     if total_frames != expected_frames || sample_rate != expected_rate || total_frames == 0 {
         return None;
     }
-    if peak_count == 0 || peak_count > MAX_PEAKS || bytes.len() != HEADER_LEN + peak_count {
+    if peak_count == 0 || peak_count > MAX_PEAKS || bytes.len() != header_len + peak_count {
         return None;
     }
     let expected_fpp = total_frames.div_ceil(MAX_PEAKS as u64).next_power_of_two();
@@ -176,7 +190,8 @@ pub fn decode(
         total_frames,
         sample_rate,
         frames_per_peak,
-        peaks: bytes[HEADER_LEN..].to_vec(),
+        kbps,
+        peaks: bytes[header_len..].to_vec(),
     })
 }
 
@@ -369,6 +384,7 @@ mod tests {
             modified_ft: 133_500_000_000_000_000,
         };
         let overview = CachedOverview {
+            kbps: Some(768),
             total_frames: 48_000,
             sample_rate: 48_000,
             frames_per_peak: 1,
@@ -376,7 +392,21 @@ mod tests {
         };
         let encoded = encode(meta, &overview).unwrap();
         assert_eq!(encoded.len(), HEADER_LEN + 48_000);
-        assert_eq!(decode(&encoded, meta, 48_000, 48_000), Some(overview));
+        assert_eq!(
+            decode(&encoded, meta, 48_000, 48_000),
+            Some(overview.clone())
+        );
+        assert_eq!(decode(&encoded[..50], meta, 48_000, 48_000), None);
+        let mut legacy = encoded.clone();
+        legacy[4] = 1;
+        legacy.drain(V1_HEADER_LEN..HEADER_LEN);
+        assert_eq!(
+            decode(&legacy, meta, 48_000, 48_000),
+            Some(CachedOverview {
+                kbps: None,
+                ..overview
+            })
+        );
 
         // Mismatched metadata, format version, or truncated payload must be rejected.
         let other_size = SourceMeta {
@@ -391,7 +421,7 @@ mod tests {
         assert_eq!(decode(&encoded, other_time, 48_000, 48_000), None);
 
         let mut bad_ver = encoded.clone();
-        bad_ver[4] = 2;
+        bad_ver[4] = 3;
         assert_eq!(decode(&bad_ver, meta, 48_000, 48_000), None);
         assert_eq!(
             decode(&encoded[..encoded.len() - 1], meta, 48_000, 48_000),
@@ -455,6 +485,7 @@ mod tests {
         };
         let epoch = AtomicU64::new(0);
         let overview = CachedOverview {
+            kbps: None,
             total_frames: 4,
             sample_rate: 48_000,
             frames_per_peak: 1,

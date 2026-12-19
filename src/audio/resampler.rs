@@ -96,7 +96,7 @@ impl Converter {
                     input.cursor = input.range.start;
                     return Ok(());
                 }
-                return Err("ループ終点まで読み込めませんでした".into());
+                return Err("err.audio_loop_eof".into());
             }
             self.ended = true;
             return Ok(());

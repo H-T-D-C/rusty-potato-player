@@ -196,14 +196,38 @@ impl Drop for DeviceWatcher {
     }
 }
 
-pub fn menu_entries(preferred: &str, available: &[String], fell_back: bool) -> Vec<DeviceEntry> {
+#[derive(Clone, Debug)]
+pub struct DeviceLabels {
+    pub windows_default: String,
+    pub windows_default_in_use: String,
+    pub switching_to_default: String,
+    pub disconnected: String,
+}
+
+impl Default for DeviceLabels {
+    fn default() -> Self {
+        Self {
+            windows_default: "Windows Default".into(),
+            windows_default_in_use: "Windows Default (In Use)".into(),
+            switching_to_default: "{name} (Using Default)".into(),
+            disconnected: "{name} (Disconnected)".into(),
+        }
+    }
+}
+
+pub fn menu_entries(
+    preferred: &str,
+    available: &[String],
+    fell_back: bool,
+    labels: &DeviceLabels,
+) -> Vec<DeviceEntry> {
     let mut entries = Vec::with_capacity(available.len() + 2);
     let default_label = if preferred == DEFAULT_DEVICE {
-        "✓ Windows の既定".to_owned()
+        format!("✓ {}", labels.windows_default)
     } else if fell_back {
-        "  Windows の既定（使用中）".to_owned()
+        format!("  {}", labels.windows_default_in_use)
     } else {
-        "  Windows の既定".to_owned()
+        format!("  {}", labels.windows_default)
     };
     entries.push(DeviceEntry {
         id: DEFAULT_DEVICE.to_owned(),
@@ -215,7 +239,7 @@ pub fn menu_entries(preferred: &str, available: &[String], fell_back: bool) -> V
         let label = if name == preferred {
             found_preferred = true;
             if fell_back {
-                format!("✓ {name}（既定へ切替中）")
+                format!("✓ {}", labels.switching_to_default.replace("{name}", name))
             } else {
                 format!("✓ {name}")
             }
@@ -231,7 +255,7 @@ pub fn menu_entries(preferred: &str, available: &[String], fell_back: bool) -> V
     if !found_preferred {
         entries.push(DeviceEntry {
             id: preferred.to_owned(),
-            label: format!("✓ {preferred}（未接続）"),
+            label: format!("✓ {}", labels.disconnected.replace("{name}", preferred)),
         });
     }
     entries
@@ -272,7 +296,7 @@ impl Output {
     pub fn open_default() -> Result<Self> {
         let device = cpal::default_host()
             .default_output_device()
-            .ok_or("既定の出力機器がありません")?;
+            .ok_or("err.audio_no_default_device")?;
         Self::open_device(device)
     }
 
@@ -296,7 +320,7 @@ impl Output {
             SampleFormat::I16 => stream::<i16>(&device, &config, consumer, controls.clone())?,
             SampleFormat::I32 => stream::<i32>(&device, &config, consumer, controls.clone())?,
             SampleFormat::U16 => stream::<u16>(&device, &config, consumer, controls.clone())?,
-            _ => return Err("この出力形式には対応していません".into()),
+            _ => return Err("err.audio_unsupported_format".into()),
         };
         stream.play()?;
         Ok(Self {
@@ -397,38 +421,41 @@ mod tests {
     #[test]
     fn menu_entries_mark_default_and_connected_preferred_device() {
         let available = vec!["Speakers".into(), "USB DAC".into()];
+        let labels = DeviceLabels::default();
 
-        let default_menu = menu_entries(DEFAULT_DEVICE, &available, false);
+        let default_menu = menu_entries(DEFAULT_DEVICE, &available, false, &labels);
         assert_eq!(default_menu.len(), 3);
         assert_eq!(default_menu[0].id, DEFAULT_DEVICE);
-        assert_eq!(default_menu[0].label, "✓ Windows の既定");
+        assert_eq!(default_menu[0].label, "✓ Windows Default");
         assert_eq!(default_menu[1].label, "  Speakers");
         assert_eq!(default_menu[2].label, "  USB DAC");
 
-        let dac_menu = menu_entries("USB DAC", &available, false);
+        let dac_menu = menu_entries("USB DAC", &available, false, &labels);
         assert_eq!(dac_menu.len(), 3);
-        assert_eq!(dac_menu[0].label, "  Windows の既定");
+        assert_eq!(dac_menu[0].label, "  Windows Default");
         assert_eq!(dac_menu[2].label, "✓ USB DAC");
     }
 
     #[test]
     fn menu_entries_keep_disconnected_preferred_device_while_showing_fallback() {
         let available = vec!["Speakers".into()];
-        let fallback_menu = menu_entries("USB DAC", &available, true);
+        let labels = DeviceLabels::default();
+        let fallback_menu = menu_entries("USB DAC", &available, true, &labels);
         assert_eq!(fallback_menu.len(), 3);
-        assert_eq!(fallback_menu[0].label, "  Windows の既定（使用中）");
+        assert_eq!(fallback_menu[0].label, "  Windows Default (In Use)");
         assert_eq!(fallback_menu[1].label, "  Speakers");
         assert_eq!(fallback_menu[2].id, "USB DAC");
-        assert_eq!(fallback_menu[2].label, "✓ USB DAC（未接続）");
+        assert_eq!(fallback_menu[2].label, "✓ USB DAC (Disconnected)");
     }
 
     #[test]
     fn menu_entries_show_fallback_even_if_preferred_is_reconnected() {
         let available = vec!["Speakers".into(), "USB DAC".into()];
-        let fallback_menu = menu_entries("USB DAC", &available, true);
+        let labels = DeviceLabels::default();
+        let fallback_menu = menu_entries("USB DAC", &available, true, &labels);
         assert_eq!(fallback_menu.len(), 3);
-        assert_eq!(fallback_menu[0].label, "  Windows の既定（使用中）");
-        assert_eq!(fallback_menu[2].label, "✓ USB DAC（既定へ切替中）");
+        assert_eq!(fallback_menu[0].label, "  Windows Default (In Use)");
+        assert_eq!(fallback_menu[2].label, "✓ USB DAC (Using Default)");
     }
 
     #[test]

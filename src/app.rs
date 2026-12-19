@@ -1,26 +1,30 @@
 use crate::{
-    Player, SettingsWindow,
+    I18n, Player, SettingsWindow, Theme,
     audio::{self, Command, DeviceEntry, Event, decoder::Info},
     dialog::{self, AUDIO_EXTENSIONS},
+    hotkeys::{ACTIONS, Hotkeys, capture_binding},
+    i18n::{I18nManager, LanguageOption},
     logger::Logger,
-    playback::{LoopRange, Repeat, Transport, step_frame, time},
-    settings::{self, Settings},
+    playback::{LoopRange, Repeat, Transport, position_fraction, position_frame, step_frame, time},
+    recent::{MAX_LIMIT, Recent},
+    settings::{self, Settings, ThemeMode},
     waveform::{self, Images, View, cache::CacheConfig},
 };
 use slint::{
-    ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode, VecModel,
+    ComponentHandle, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel,
     winit_030::{
         EventResult, WinitWindowAccessor,
         winit::{
             dpi::LogicalSize,
             event::WindowEvent,
-            window::{Fullscreen, ResizeDirection, WindowLevel},
+            window::{Fullscreen, ResizeDirection, Theme as WinitTheme, WindowLevel},
         },
     },
 };
 use std::{
     cell::{Cell, RefCell},
     fs,
+    os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process,
     rc::Rc,
@@ -38,6 +42,22 @@ const COMPACT_HEIGHT: f64 = 160.;
 const MENU_FADE_IN_DELAY: Duration = Duration::from_millis(60);
 const MENU_FADE_IN_TOTAL: Duration = Duration::from_millis(200);
 const MENU_FADE_OUT_DURATION: Duration = Duration::from_millis(500);
+const CREATE_NEW_CONSOLE: u32 = 0x0000_0010;
+const ZOOM_PLAYHEAD_ANCHOR: f64 = 0.25;
+
+fn file_extension_label(path: &Path) -> String {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .map(str::trim)
+        .filter(|ext| !ext.is_empty())
+        .map(|ext| ext.to_ascii_uppercase())
+        .unwrap_or_default()
+}
+
+fn explorer_select_arg(path: &Path) -> String {
+    let cleaned = path.to_string_lossy().replace('"', "");
+    format!("/select,\"{cleaned}\"")
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MenuAnim {
@@ -129,6 +149,7 @@ enum Update {
     Wave(u64, Images, Instant),
     WaveError(u64),
     SystemDeviceChanged,
+    LoopWaitExpired(u64, u64),
 }
 
 struct App {
@@ -150,12 +171,16 @@ struct App {
     device_entries: Vec<DeviceEntry>,
     device_watcher: Option<audio::DeviceWatcher>,
     prefs: Settings,
+    recent: Option<Recent>,
     cache_epoch: Arc<AtomicU64>,
     expanded_height: Option<f64>,
     always_on_top: bool,
     size_locked: bool,
+    os_light: bool,
+    i18n: I18nManager,
     settings_win: Option<SettingsWindow>,
     settings_devices: Vec<DeviceEntry>,
+    settings_languages: Vec<LanguageOption>,
     saved_settings: Settings,
     settings_broken: bool,
     logger: Option<Logger>,
@@ -163,6 +188,8 @@ struct App {
     audio_started: bool,
     wave_complete: bool,
     picking: bool,
+    loop_wait_timer: Timer,
+    loop_wait_token: u64,
 }
 
 fn notify(ui: &slint::Weak<Player>, tx: &Sender<Update>, event: Update) {
@@ -180,6 +207,70 @@ fn volume(ui: &Player) -> u32 {
 }
 
 impl App {
+    fn recent(&mut self) -> std::io::Result<&mut Recent> {
+        if self.recent.is_none() {
+            self.recent = Some(Recent::load()?);
+        }
+        Ok(self.recent.as_mut().unwrap())
+    }
+
+    fn refresh_recent(&mut self, ui: &Player) {
+        let limit = self.prefs.recent_limit as usize;
+        let rows: Vec<crate::RecentEntry> = match self.recent() {
+            Ok(history) => {
+                ui.set_recent_message("".into());
+                history
+                    .paths()
+                    .iter()
+                    .take(limit)
+                    .map(|path| crate::RecentEntry {
+                        name: path
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .as_ref()
+                            .into(),
+                        path: path.to_string_lossy().as_ref().into(),
+                    })
+                    .collect()
+            }
+            Err(_) => {
+                ui.set_recent_message(self.i18n.tr("status.recent_load_failed").into());
+                Vec::new()
+            }
+        };
+        ui.set_recent_entries(ModelRc::new(VecModel::from(rows)));
+    }
+
+    fn open_recent(&mut self, ui: &Player, index: usize) {
+        let Some(path) = self
+            .recent
+            .as_ref()
+            .and_then(|history| history.paths().get(index))
+            .cloned()
+        else {
+            return;
+        };
+        if !path.is_file() {
+            ui.set_recent_message(self.i18n.tr("status.recent_file_missing").into());
+            return;
+        }
+        ui.invoke_menu_close_now();
+        self.open(ui, path, "open_recent");
+    }
+
+    fn remove_recent(&mut self, ui: &Player, index: usize) {
+        if self
+            .recent()
+            .and_then(|history| history.remove(index))
+            .is_ok()
+        {
+            self.refresh_recent(ui);
+        } else {
+            ui.set_recent_message(self.i18n.tr("status.recent_save_failed").into());
+        }
+    }
+
     fn current_settings(&self, ui: &Player) -> Settings {
         Settings {
             output_device: self.preferred_device.clone(),
@@ -188,6 +279,7 @@ impl App {
             speed: self.speed,
             loop_track: self.repeat == Repeat::Track,
             waves: ui.get_waves(),
+            range_percent: ui.get_range_percent(),
             logging: ui.get_logging(),
             ..self.prefs.clone()
         }
@@ -207,26 +299,30 @@ impl App {
         let usage = waveform::cache::cache_dir()
             .and_then(|dir| waveform::cache::usage(&dir))
             .unwrap_or_default();
-        format!(
-            "現在: {} 件（{}）",
-            usage.files,
-            waveform::cache::format_bytes(usage.bytes)
+        let count = usage.files.to_string();
+        let size = waveform::cache::format_bytes(usage.bytes);
+        self.i18n.fmt(
+            "settings.cache_usage",
+            &[("count", &count), ("size", &size)],
         )
     }
 
-    fn clear_waveform_cache_message(&self) -> Result<String, &'static str> {
-        let dir =
-            waveform::cache::cache_dir().map_err(|_| "波形キャッシュの保存先を確認できません")?;
+    fn clear_waveform_cache_message(&self) -> Result<String, String> {
+        let dir = waveform::cache::cache_dir()
+            .map_err(|_| self.i18n.tr("status.cache_dir_failed").to_owned())?;
         match waveform::cache::clear(&dir, &self.cache_epoch) {
             Ok(report) if report.removed_files == 0 => {
-                Ok("削除対象の波形キャッシュはありません".into())
+                Ok(self.i18n.tr("status.cache_none").to_owned())
             }
-            Ok(report) => Ok(format!(
-                "波形キャッシュを {} 件（{}）削除しました",
-                report.removed_files,
-                waveform::cache::format_bytes(report.removed_bytes)
-            )),
-            Err(_) => Err("波形キャッシュを削除できませんでした"),
+            Ok(report) => {
+                let count = report.removed_files.to_string();
+                let size = waveform::cache::format_bytes(report.removed_bytes);
+                Ok(self.i18n.fmt(
+                    "status.cache_cleared",
+                    &[("count", &count), ("size", &size)],
+                ))
+            }
+            Err(_) => Err(self.i18n.tr("status.cache_clear_failed").to_owned()),
         }
     }
 
@@ -273,12 +369,75 @@ impl App {
         });
     }
 
+    fn refresh_settings_languages(&mut self, win: &SettingsWindow, selected_code: &str) {
+        self.i18n.set_language(&self.prefs.language);
+        let options = self.i18n.options(selected_code);
+        let normalized = crate::i18n::normalize_code(selected_code)
+            .unwrap_or_else(|| crate::i18n::SYSTEM_LANGUAGE.to_owned());
+        let selected_index = options
+            .iter()
+            .position(|opt| opt.code == normalized)
+            .unwrap_or(0) as i32;
+        let labels: Vec<SharedString> = options
+            .iter()
+            .map(|opt| opt.label.as_str().into())
+            .collect();
+        self.settings_languages = options;
+        win.set_language_labels(ModelRc::new(VecModel::from(labels)));
+        win.set_language_index(selected_index);
+    }
+
+    fn sync_language(&mut self, ui: &Player) {
+        self.i18n.sync_global(&ui.global::<I18n>());
+        self.show_repeat(ui);
+        if let Some(info) = self.info {
+            let seconds = format!(
+                "{:.2}",
+                self.view.span * info.frames as f64 / info.rate as f64
+            );
+            ui.set_range_label(
+                self.i18n
+                    .fmt("player.range_seconds", &[("seconds", &seconds)])
+                    .into(),
+            );
+        }
+        ui.invoke_refresh_taskbar(false);
+        if let Some(file) = self.i18n.take_load_error_file() {
+            ui.set_notice(
+                self.i18n
+                    .fmt("notice.lang_load_failed", &[("file", &file)])
+                    .into(),
+            );
+        }
+        if let Some(win) = self
+            .settings_win
+            .as_ref()
+            .map(ComponentHandle::clone_strong)
+        {
+            self.i18n.sync_global(&win.global::<I18n>());
+            let selected_lang = self.prefs.language.clone();
+            self.refresh_settings_languages(&win, &selected_lang);
+            let idx = usize::try_from(win.get_device_index()).unwrap_or(0);
+            let selected_dev = self
+                .settings_devices
+                .get(idx)
+                .map_or_else(|| self.preferred_device.clone(), |e| e.id.clone());
+            self.refresh_settings_devices(&win, &selected_dev);
+            let hotkeys = self.prefs.hotkeys.clone();
+            fill_hotkey_form(&win, &hotkeys, &self.i18n);
+            win.set_cache_usage_text(self.cache_usage_label().into());
+            win.set_cache_clear_status("".into());
+            win.set_recent_status("".into());
+            win.set_tools_status("".into());
+        }
+    }
+
     fn refresh_settings_devices(&mut self, win: &SettingsWindow, selected_id: &str) {
         let available = audio::list_devices();
         let mut entries = Vec::with_capacity(available.len() + 2);
         entries.push(DeviceEntry {
             id: audio::DEFAULT_DEVICE.to_owned(),
-            label: "Windows の既定".to_owned(),
+            label: self.i18n.tr("device.windows_default").to_owned(),
         });
         let mut found = selected_id == audio::DEFAULT_DEVICE;
         for name in available {
@@ -293,7 +452,9 @@ impl App {
         if !found {
             entries.push(DeviceEntry {
                 id: selected_id.to_owned(),
-                label: format!("{selected_id}（未接続）"),
+                label: self
+                    .i18n
+                    .fmt("device.disconnected", &[("name", selected_id)]),
             });
         }
         let selected_index = entries
@@ -306,9 +467,52 @@ impl App {
         win.set_device_index(selected_index);
     }
 
+    fn is_light(&self) -> bool {
+        self.prefs.theme.resolve_light(self.os_light)
+    }
+
+    fn sync_theme(&mut self, ui: &Player) {
+        let light = self.is_light();
+        ui.set_theme_mode(self.prefs.theme.to_index());
+        ui.global::<Theme>().set_light(light);
+        if let Some(settings) = &self.settings_win {
+            settings.global::<Theme>().set_light(light);
+        }
+        if self.view.light != light {
+            self.view.light = light;
+            if self.info.is_some() && ui.get_waves() {
+                self.refresh(ui);
+            }
+        }
+    }
+
+    fn set_theme_mode(&mut self, ui: &Player, mode: ThemeMode) {
+        if self.prefs.theme == mode {
+            return;
+        }
+        self.prefs.theme = mode;
+        self.sync_theme(ui);
+        if let Some(win) = &self.settings_win
+            && !win.get_dirty()
+        {
+            win.set_theme_mode(mode.to_index());
+        }
+    }
+
+    fn set_os_theme(&mut self, ui: &Player, os_light: bool) {
+        self.os_light = os_light;
+        self.sync_theme(ui);
+    }
+
     fn fill_settings_form(&mut self, win: &SettingsWindow, target: &Settings) {
+        fill_hotkey_form(win, &target.hotkeys, &self.i18n);
         // General
+        self.refresh_settings_languages(win, &target.language);
+        win.set_theme_mode(target.theme.to_index());
         win.set_restore_volume(target.restore_volume);
+        win.set_remember_recent(target.remember_recent);
+        win.set_recent_limit_text(target.recent_limit.to_string().into());
+        win.set_recent_status("".into());
         win.set_restore_speed(target.restore_speed);
         win.set_restore_loop_track(target.restore_loop_track);
         win.set_default_volume_text(target.default_volume.to_string().into());
@@ -319,6 +523,7 @@ impl App {
         win.set_volume_step_key_text(target.volume_step_key.to_string().into());
         win.set_volume_step_wheel_text(target.volume_step_wheel.to_string().into());
         win.set_speed_step_text(target.speed_step_percent.to_string().into());
+        win.set_loop_wait_text(settings::format_seconds(target.loop_wait_ms).into());
         // Waveform, Minimap & Cache
         win.set_waves(target.waves);
         win.set_min_view_text(settings::format_seconds(target.min_view_ms).into());
@@ -339,8 +544,14 @@ impl App {
     fn reset_settings_section(&mut self, ui: &Player, win: &SettingsWindow, section: &str) {
         let d = Settings::default();
         match section {
+            "hotkeys" => fill_hotkey_form(win, &d.hotkeys, &self.i18n),
             "general" => {
+                self.refresh_settings_languages(win, &d.language);
+                win.set_theme_mode(d.theme.to_index());
                 win.set_restore_volume(d.restore_volume);
+                win.set_remember_recent(d.remember_recent);
+                win.set_recent_limit_text(d.recent_limit.to_string().into());
+                win.set_recent_status("".into());
                 win.set_restore_speed(d.restore_speed);
                 win.set_restore_loop_track(d.restore_loop_track);
                 win.set_default_volume_text(d.default_volume.to_string().into());
@@ -351,6 +562,7 @@ impl App {
                 win.set_volume_step_key_text(d.volume_step_key.to_string().into());
                 win.set_volume_step_wheel_text(d.volume_step_wheel.to_string().into());
                 win.set_speed_step_text(d.speed_step_percent.to_string().into());
+                win.set_loop_wait_text(settings::format_seconds(d.loop_wait_ms).into());
             }
             "waveform" => {
                 win.set_waves(d.waves);
@@ -376,12 +588,19 @@ impl App {
 
     fn read_settings_form(&self, ui: &Player, win: &SettingsWindow) -> Result<Settings, String> {
         let base = self.current_settings(ui);
+        let fmt_err = |e: settings::FormError| self.i18n.format_form_error(&e);
+        let lang_idx = usize::try_from(win.get_language_index()).unwrap_or(0);
+        let language = self.settings_languages.get(lang_idx).map_or_else(
+            || crate::i18n::SYSTEM_LANGUAGE.to_owned(),
+            |l| l.code.clone(),
+        );
         let default_volume = settings::parse_int_range(
             win.get_default_volume_text().as_str(),
             0,
             100,
-            "既定の音量",
-        )?;
+            "settings.default_volume",
+        )
+        .map_err(fmt_err)?;
         let idx = usize::try_from(win.get_device_index()).unwrap_or(0);
         let output_device = self
             .settings_devices
@@ -391,58 +610,102 @@ impl App {
             win.get_skip_seconds_text().as_str(),
             0.1,
             600.0,
-            "スキップ秒数",
-        )?;
+            "settings.skip_seconds",
+        )
+        .map_err(fmt_err)?;
         let nudge_ms = settings::parse_seconds(
             win.get_nudge_seconds_text().as_str(),
             0.01,
             60.0,
-            "微小移動",
-        )?;
+            "settings.nudge_seconds",
+        )
+        .map_err(fmt_err)?;
         let volume_step_key = settings::parse_int_range(
             win.get_volume_step_key_text().as_str(),
             1,
             50,
-            "音量変更（キー）",
-        )?;
+            "settings.volume_step_key",
+        )
+        .map_err(fmt_err)?;
         let volume_step_wheel = settings::parse_int_range(
             win.get_volume_step_wheel_text().as_str(),
             1,
             50,
-            "音量変更（ホイール）",
-        )?;
-        let speed_step_percent =
-            settings::parse_int_range(win.get_speed_step_text().as_str(), 1, 50, "速度変更")?;
-        let min_view_ms =
-            settings::parse_seconds(win.get_min_view_text().as_str(), 0.05, 60.0, "最小表示幅")?;
-        let zoom_factor_x100 = settings::parse_zoom_factor(win.get_zoom_factor_text().as_str())?;
+            "settings.volume_step_wheel",
+        )
+        .map_err(fmt_err)?;
+        let speed_step_percent = settings::parse_int_range(
+            win.get_speed_step_text().as_str(),
+            1,
+            50,
+            "settings.speed_step",
+        )
+        .map_err(fmt_err)?;
+        let loop_wait_ms = settings::parse_seconds(
+            win.get_loop_wait_text().as_str(),
+            0.0,
+            60.0,
+            "settings.loop_wait",
+        )
+        .map_err(fmt_err)?;
+        let min_view_ms = settings::parse_seconds(
+            win.get_min_view_text().as_str(),
+            0.05,
+            60.0,
+            "settings.min_view",
+        )
+        .map_err(fmt_err)?;
+        let zoom_factor_x100 =
+            settings::parse_zoom_factor(win.get_zoom_factor_text().as_str()).map_err(fmt_err)?;
         let scroll_ms = settings::parse_seconds(
             win.get_scroll_seconds_text().as_str(),
             0.01,
             60.0,
-            "スクロール幅",
-        )?;
+            "settings.scroll_seconds",
+        )
+        .map_err(fmt_err)?;
         let minimap_height = settings::parse_int_range(
             win.get_minimap_height_text().as_str(),
             8,
             64,
-            "ミニマップ高さ",
-        )?;
+            "settings.minimap_height",
+        )
+        .map_err(fmt_err)?;
         let cache_threshold_ms = settings::parse_seconds(
             win.get_cache_threshold_text().as_str(),
             0.0,
             3600.0,
-            "生成時間の下限",
-        )?;
+            "settings.cache_threshold",
+        )
+        .map_err(fmt_err)?;
         let cache_limit_bytes = settings::parse_cache_limit(
             win.get_cache_limit_text().as_str(),
             win.get_cache_limit_unit(),
-        )?;
+        )
+        .map_err(fmt_err)?;
+        let recent_limit = settings::parse_int_range(
+            win.get_recent_limit_text().as_str(),
+            1,
+            MAX_LIMIT,
+            "settings.recent_limit",
+        )
+        .map_err(fmt_err)?;
+        let hotkeys = Hotkeys::parse(
+            win.get_hotkeys()
+                .iter()
+                .map(|row| row.binding.into())
+                .collect(),
+        )
+        .map_err(|e| self.i18n.format_hotkey_error(&e))?;
         Ok(Settings {
+            language,
+            theme: ThemeMode::from_index(win.get_theme_mode()),
             restore_volume: win.get_restore_volume(),
             restore_speed: win.get_restore_speed(),
             restore_loop_track: win.get_restore_loop_track(),
             default_volume,
+            remember_recent: win.get_remember_recent(),
+            recent_limit,
             output_device,
             volume: base.volume,
             muted: base.muted,
@@ -453,7 +716,9 @@ impl App {
             volume_step_key,
             volume_step_wheel,
             speed_step_percent,
+            loop_wait_ms,
             waves: win.get_waves(),
+            range_percent: base.range_percent,
             min_view_ms,
             zoom_factor_x100,
             scroll_ms,
@@ -463,6 +728,7 @@ impl App {
             cache_threshold_ms,
             cache_limit_bytes,
             logging: win.get_logging(),
+            hotkeys,
         })
     }
 
@@ -501,6 +767,30 @@ impl App {
         let minimap_changed = next.minimap_visible != prev.minimap_visible
             || next.minimap_height != prev.minimap_height;
         self.prefs = next.clone();
+        if next.language != prev.language {
+            self.i18n.set_language(&next.language);
+            self.sync_language(ui);
+        }
+        if next.theme != prev.theme {
+            self.sync_theme(ui);
+        }
+        if next.recent_limit != prev.recent_limit {
+            let limit = next.recent_limit as usize;
+            if next.recent_limit < prev.recent_limit
+                && self
+                    .recent()
+                    .and_then(|history| history.truncate(limit))
+                    .is_err()
+            {
+                win.set_recent_status(self.i18n.tr("status.recent_limit_failed").into());
+            } else {
+                win.set_recent_status("".into());
+            }
+        }
+        if prev.hotkeys != next.hotkeys {
+            update_hotkey_labels(ui, &next.hotkeys);
+            self.show_repeat(ui);
+        }
         if minimap_changed {
             ui.set_minimap_visible(next.minimap_visible);
             ui.set_minimap_height(next.minimap_height as f32);
@@ -535,14 +825,12 @@ impl App {
         let applied = self.current_settings(ui);
         win.set_logging(applied.logging);
         if self.settings_broken {
-            win.set_error_text(
-                "settings.toml に構文エラーがあるため、今回の起動中のみ適用しました".into(),
-            );
+            win.set_error_text(self.i18n.tr("notice.settings_syntax_apply_only").into());
         } else if settings::save_changes(&self.saved_settings, &applied).is_ok() {
             self.saved_settings = applied;
             win.set_error_text("".into());
         } else {
-            win.set_error_text("設定を保存できません。今回の起動中のみ適用します".into());
+            win.set_error_text(self.i18n.tr("notice.settings_save_failed").into());
         }
         win.set_dirty(false);
         true
@@ -567,7 +855,13 @@ impl App {
 
     fn refresh_devices(&mut self, ui: &Player) {
         let available = audio::list_devices();
-        let entries = audio::menu_entries(&self.preferred_device, &available, self.device_fallback);
+        let dev_labels = self.i18n.device_labels();
+        let entries = audio::menu_entries(
+            &self.preferred_device,
+            &available,
+            self.device_fallback,
+            &dev_labels,
+        );
         let labels: Vec<SharedString> = entries
             .iter()
             .map(|entry| entry.label.as_str().into())
@@ -605,7 +899,7 @@ impl App {
         if enabled {
             match Logger::start(ui.as_weak()) {
                 Ok(log) => self.logger = Some(log),
-                Err(_) => ui.set_notice("ログを作成できません。保存先を確認してください".into()),
+                Err(_) => ui.set_notice(self.i18n.tr("notice.log_create_failed").into()),
             }
         }
         ui.set_logging(self.logger.is_some());
@@ -618,12 +912,18 @@ impl App {
         let start = Instant::now();
         let weak = ui.as_weak();
         let tx = self.updates.clone();
-        let result = dialog::pick(ui.window(), self.logger.is_some(), move |selection| {
-            notify(&weak, &tx, Update::Picked(start, selection));
-        });
+        let filter_name = self.i18n.tr("dialog.audio_files").to_owned();
+        let result = dialog::pick(
+            ui.window(),
+            filter_name,
+            self.logger.is_some(),
+            move |selection| {
+                notify(&weak, &tx, Update::Picked(start, selection));
+            },
+        );
         self.picking = result.is_ok();
         if result.is_err() {
-            ui.set_notice("ファイル選択を開始できませんでした".into());
+            ui.set_notice(self.i18n.tr("notice.file_picker_start_failed").into());
         }
     }
 
@@ -639,7 +939,33 @@ impl App {
         self.open(ui, selection.path, "open_picker");
     }
 
+    fn cancel_loop_wait(&mut self) {
+        self.loop_wait_timer.stop();
+        self.loop_wait_token = self.loop_wait_token.wrapping_add(1);
+    }
+
+    fn schedule_loop_wait(&mut self, ui: &Player) {
+        let wait_ms = self.prefs.loop_wait_ms;
+        if wait_ms == 0 {
+            self.transport(ui, Some(0), true);
+            return;
+        }
+        self.cancel_loop_wait();
+        let track_id = self.track;
+        let token = self.loop_wait_token;
+        let weak = ui.as_weak();
+        let tx = self.updates.clone();
+        self.loop_wait_timer.start(
+            TimerMode::SingleShot,
+            Duration::from_millis(wait_ms as u64),
+            move || {
+                notify(&weak, &tx, Update::LoopWaitExpired(track_id, token));
+            },
+        );
+    }
+
     fn open(&mut self, ui: &Player, path: PathBuf, origin: &'static str) {
+        self.cancel_loop_wait();
         self.opened = Instant::now();
         self.audio_started = false;
         self.device_fallback = false;
@@ -658,7 +984,10 @@ impl App {
             playing: true,
             ..Default::default()
         };
-        self.view = View::default();
+        self.view = View {
+            light: self.is_light(),
+            ..View::default()
+        };
         self.minimap_anchor = None;
         ui.set_panning(false);
         ui.set_start(0.);
@@ -670,6 +999,8 @@ impl App {
                 .as_ref()
                 .into(),
         );
+        ui.set_has_file(true);
+        ui.set_format_ext("".into());
         ui.set_ready(false);
         ui.set_playing(false);
         ui.set_position(0.);
@@ -678,7 +1009,7 @@ impl App {
         ui.set_artist("".into());
         ui.set_kbps(0);
         ui.set_channels("".into());
-        ui.set_info("読み込み中…".into());
+        ui.set_info(self.i18n.tr("status.loading").into());
         ui.set_notice("".into());
         let (tx, rx) = mpsc::channel();
         self.audio = Some(tx);
@@ -708,7 +1039,7 @@ impl App {
         if !ui.get_waves() || self.info.is_none() {
             return;
         }
-        ui.set_wave_status("波形を解析中…".into());
+        ui.set_wave_status(self.i18n.tr("status.wave_analyzing").into());
         self.wave_complete = false;
         self.mark("wave_start", Instant::now());
         let id = self.wave_id;
@@ -743,12 +1074,14 @@ impl App {
             .clamp(8., 256.) as usize;
         ui.set_start(self.view.start as f32);
         ui.set_span(self.view.span as f32);
+        let seconds = format!(
+            "{:.2}",
+            self.view.span * info.frames as f64 / info.rate as f64
+        );
         ui.set_range_label(
-            format!(
-                "表示範囲: {:.2} 秒",
-                self.view.span * info.frames as f64 / info.rate as f64
-            )
-            .into(),
+            self.i18n
+                .fmt("player.range_seconds", &[("seconds", &seconds)])
+                .into(),
         );
         if let Some(tx) = &self.wave {
             let _ = tx.send(self.view);
@@ -781,7 +1114,7 @@ impl App {
                 match result {
                     Ok(Some(selection)) => self.selected(ui, start, selection),
                     Ok(None) => {}
-                    Err(_) => ui.set_notice("ファイルを選択できませんでした".into()),
+                    Err(_) => ui.set_notice(self.i18n.tr("notice.file_picker_failed").into()),
                 }
             }
             Update::Player(id, event, when) if id == self.track => match event {
@@ -790,6 +1123,9 @@ impl App {
                     self.info = Some(info);
                     if !tags.title.is_empty() {
                         ui.set_track(tags.title.into());
+                        ui.set_format_ext(file_extension_label(&self.path).into());
+                    } else {
+                        ui.set_format_ext("".into());
                     }
                     ui.set_artist(tags.artist.into());
                     let seconds = info.frames / info.rate as u64;
@@ -800,6 +1136,19 @@ impl App {
                     ui.set_info(format!("{} Hz", info.rate).into());
                     ui.set_channels(if info.channels == 1 { "Mono" } else { "Stereo" }.into());
                     self.start_wave(ui);
+                    if self.prefs.remember_recent {
+                        let path = self.path.clone();
+                        let limit = self.prefs.recent_limit as usize;
+                        if self
+                            .recent()
+                            .and_then(|history| history.remember(&path, limit))
+                            .is_err()
+                        {
+                            ui.set_notice(self.i18n.tr("status.recent_notice_save_failed").into());
+                        } else if ui.get_recent_menu_open() {
+                            self.refresh_recent(ui);
+                        }
+                    }
                 }
                 Event::OutputReady => self.mark("output_ready", when),
                 Event::Progress {
@@ -820,7 +1169,9 @@ impl App {
                         self.mark("first_output_progress", when);
                     }
                     if ended && self.repeat == Repeat::Track {
-                        self.transport(ui, Some(0), true);
+                        ui.set_playing(false);
+                        self.display(ui, frame, follow);
+                        self.schedule_loop_wait(ui);
                     } else {
                         ui.set_playing(self.state.playing);
                         self.display(ui, frame, follow);
@@ -831,10 +1182,11 @@ impl App {
                         self.state.playing = false;
                         ui.set_playing(false);
                         self.display(ui, frame, true);
-                        ui.set_notice("指定位置へ移動できませんでした".into());
+                        ui.set_notice(self.i18n.tr("notice.seek_failed").into());
                     }
                 }
                 Event::Error(text) => {
+                    self.cancel_loop_wait();
                     self.mark("playback_error", when);
                     ui.set_ready(false);
                     ui.set_playing(false);
@@ -843,26 +1195,27 @@ impl App {
                     if self.info.is_none() {
                         ui.set_info("".into());
                     }
-                    ui.set_notice(format!("再生できません。{text}").into());
+                    let reason = self.i18n.translate_or_raw(&text);
+                    ui.set_notice(
+                        self.i18n
+                            .fmt("notice.playback_failed", &[("reason", &reason)])
+                            .into(),
+                    );
                 }
                 Event::DeviceLost(lost) => {
                     if !lost && self.preferred_device != audio::DEFAULT_DEVICE {
                         self.device_fallback = true;
                     }
-                    ui.set_notice(
-                        if lost {
-                            "出力機器を再接続しています…"
-                        } else {
-                            "既定の出力に切り替えました"
-                        }
-                        .into(),
-                    );
+                    let key = if lost {
+                        "notice.device_reconnecting"
+                    } else {
+                        "notice.device_switched_default"
+                    };
+                    ui.set_notice(self.i18n.tr(key).into());
                 }
                 Event::DeviceFallback => {
                     self.device_fallback = true;
-                    ui.set_notice(
-                        "指定の出力機器が見つからないため、既定の出力で再生します".into(),
-                    );
+                    ui.set_notice(self.i18n.tr("notice.device_fallback").into());
                 }
                 Event::DeviceSelected => {
                     self.device_fallback = false;
@@ -870,7 +1223,7 @@ impl App {
                 }
                 Event::DeviceRestored => {
                     self.device_fallback = false;
-                    ui.set_notice("指定の出力機器に復帰しました".into());
+                    ui.set_notice(self.i18n.tr("notice.device_restored").into());
                 }
             },
             Update::Wave(id, img, when) if id == self.wave_id => {
@@ -895,16 +1248,29 @@ impl App {
                     ui.set_wave_status(if img.complete {
                         "".into()
                     } else {
-                        format!("解析中… {}%", img.percent).into()
+                        let pct = img.percent.to_string();
+                        self.i18n
+                            .fmt("status.wave_analyzing_percent", &[("percent", &pct)])
+                            .into()
                     });
                 }
             }
             Update::WaveError(id) if id == self.wave_id => {
                 self.mark("wave_error", Instant::now());
-                ui.set_wave_status("波形を表示できません".into())
+                ui.set_wave_status(self.i18n.tr("status.wave_error").into())
             }
             Update::SystemDeviceChanged if self.audio.is_some() => {
                 self.send(Command::SystemDeviceChanged);
+            }
+            Update::LoopWaitExpired(track_id, token)
+                if track_id == self.track
+                    && token == self.loop_wait_token
+                    && self.repeat == Repeat::Track
+                    && self.state.ended
+                    && !self.state.playing
+                    && !self.state.scrubbing =>
+            {
+                self.transport(ui, Some(0), true);
             }
             _ => {}
         }
@@ -920,6 +1286,7 @@ impl App {
         if !ui.get_ready() {
             return;
         }
+        self.cancel_loop_wait();
         let seek = seek.map(|at| self.repeat.limit(at));
         self.state.request(seek, playing);
         ui.set_playing(playing);
@@ -939,7 +1306,8 @@ impl App {
         let Some(info) = self.info else {
             return;
         };
-        let at = ((fraction as f64 * info.frames as f64).round() as u64).min(info.frames - 1);
+        self.cancel_loop_wait();
+        let at = position_frame(fraction as f64, info.frames);
         let at = self.repeat.limit(at);
         if done {
             if self.state.scrubbing {
@@ -984,19 +1352,31 @@ impl App {
                     (f % rate) * 1000 / rate
                 )
             };
+            let keys = &self.prefs.hotkeys;
             label = match b {
-                Some(end) => format!(
-                    "A  {}    B  {}      L  切替    X  解除",
-                    stamp(start),
-                    stamp(end)
-                ),
-                None => format!("A  {}      O  終点を設定    X  解除", stamp(start)),
+                Some(end) => format!("A  {}    B  {}", stamp(start), stamp(end)),
+                None => format!("A  {}", stamp(start)),
             };
+            let (command, caption) = if b.is_some() {
+                ("loop", self.i18n.tr("player.loop_hint_toggle"))
+            } else {
+                ("loop-b", self.i18n.tr("player.loop_hint_set_b"))
+            };
+            let clear_caption = self.i18n.tr("player.loop_hint_clear");
+            for (command, caption) in [(command, caption), ("loop-clear", clear_caption)] {
+                let shortcut = keys.label(command);
+                if !shortcut.is_empty() {
+                    label.push_str(&format!("    {shortcut}  {caption}"));
+                }
+            }
         }
         ui.set_loop_info(label.into());
     }
 
     fn set_repeat(&mut self, ui: &Player, repeat: Repeat) {
+        if repeat != Repeat::Track {
+            self.cancel_loop_wait();
+        }
         let previous = self.repeat.active();
         self.repeat = repeat;
         self.show_repeat(ui);
@@ -1063,6 +1443,37 @@ impl App {
         }
     }
 
+    fn navigate(&mut self, ui: &Player) -> Result<(), String> {
+        let Some(info) = self
+            .info
+            .filter(|_| ui.get_ready() && !self.state.scrubbing)
+        else {
+            return Err(self.i18n.tr("err.nav_unavailable").to_owned());
+        };
+        let seconds = info.frames as f64 / info.rate as f64;
+        let start = position_fraction(ui.get_nav_from().as_str(), seconds)
+            .map_err(|k| self.i18n.tr(k).to_owned())?;
+        if ui.get_nav_range() {
+            let end = position_fraction(ui.get_nav_to().as_str(), seconds)
+                .map_err(|k| self.i18n.tr(k).to_owned())?;
+            self.view
+                .set_interval(start, end, seconds, self.prefs.min_view_ms as f64 / 1000.)
+                .map_err(|k| self.i18n.tr(k).to_owned())?;
+            if ui.get_waves() {
+                self.refresh(ui);
+            } else {
+                self.set_waves(ui, true);
+            }
+        } else {
+            self.transport(
+                ui,
+                Some(position_frame(start, info.frames)),
+                self.state.playing,
+            );
+        }
+        Ok(())
+    }
+
     fn action(&mut self, ui: &Player, cmd: &str) {
         let playing = self.state.playing;
         match cmd {
@@ -1099,14 +1510,20 @@ impl App {
                         Repeat::Start(a) => a,
                         Repeat::Range(range, _) => range.start,
                         _ => {
-                            ui.set_notice("先に I で始点 A を設定してください".into());
+                            let key = self.prefs.hotkeys.label("loop-a");
+                            let msg = if key.is_empty() {
+                                self.i18n.tr("notice.loop_need_a_nokey").to_owned()
+                            } else {
+                                self.i18n.fmt("notice.loop_need_a", &[("key", key)])
+                            };
+                            ui.set_notice(msg.into());
                             return;
                         }
                     };
                     if let Some(range) = LoopRange::new(start, frame, info.frames) {
                         self.set_repeat(ui, Repeat::Range(range, true));
                     } else {
-                        ui.set_notice("終点 B は始点 A より後に設定してください".into());
+                        ui.set_notice(self.i18n.tr("notice.loop_b_after_a").into());
                     }
                 }
             }
@@ -1145,27 +1562,82 @@ impl App {
                     let scroll = self.prefs.scroll_ms as f64 / 1000.;
                     let zoom_ratio = (self.prefs.zoom_factor_x100 as f64 / 100.).max(1.1);
                     let min_view = self.prefs.min_view_ms as f64 / 1000.;
+                    let pos = self.state.frame as f64 / info.frames.max(1) as f64;
                     match cmd {
                         "left" | "right" => {
                             let delta = if cmd == "left" { -scroll } else { scroll };
                             self.view.start =
                                 (self.view.start + delta / seconds).clamp(0., 1. - self.view.span);
                         }
-                        _ => self.view.zoom(
-                            match cmd {
-                                "zoom-in" => 1. / zoom_ratio,
-                                "zoom-out" => zoom_ratio,
-                                _ => seconds.max(1.),
-                            },
-                            seconds,
-                            min_view,
-                        ),
+                        "zoom-in" => {
+                            self.view.zoom_at(
+                                1. / zoom_ratio,
+                                pos,
+                                ZOOM_PLAYHEAD_ANCHOR,
+                                seconds,
+                                min_view,
+                            );
+                        }
+                        "zoom-out" => {
+                            self.view.zoom_at(
+                                zoom_ratio,
+                                pos,
+                                ZOOM_PLAYHEAD_ANCHOR,
+                                seconds,
+                                min_view,
+                            );
+                        }
+                        _ => self.view.show_full(),
                     }
                     self.refresh(ui);
                 }
             }
+            "open-location" => self.open_file_location(ui),
+            "open-terminal" => self.open_file_terminal(ui),
             "noop" => {}
             _ => {}
+        }
+    }
+
+    fn open_file_location(&self, ui: &Player) {
+        if self.path.as_os_str().is_empty() {
+            return;
+        }
+        let result = if self.path.exists() {
+            process::Command::new("explorer.exe")
+                .raw_arg(explorer_select_arg(&self.path))
+                .spawn()
+        } else if let Some(dir) = self.path.parent().filter(|p| p.exists()) {
+            process::Command::new("explorer.exe").arg(dir).spawn()
+        } else {
+            ui.set_notice(self.i18n.tr("notice.location_not_found").into());
+            return;
+        };
+        if result.is_err() {
+            ui.set_notice(self.i18n.tr("notice.location_open_failed").into());
+        }
+    }
+
+    fn open_file_terminal(&self, ui: &Player) {
+        if self.path.as_os_str().is_empty() {
+            return;
+        }
+        let Some(dir) = self.path.parent().filter(|p| p.exists()) else {
+            ui.set_notice(self.i18n.tr("notice.location_not_found").into());
+            return;
+        };
+        let launched = process::Command::new("wt.exe")
+            .arg("-d")
+            .arg(dir)
+            .spawn()
+            .or_else(|_| {
+                process::Command::new("powershell.exe")
+                    .current_dir(dir)
+                    .creation_flags(CREATE_NEW_CONSOLE)
+                    .spawn()
+            });
+        if launched.is_err() {
+            ui.set_notice(self.i18n.tr("notice.terminal_open_failed").into());
         }
     }
 
@@ -1201,6 +1673,38 @@ impl App {
     }
 }
 
+fn fill_hotkey_form(win: &SettingsWindow, keys: &Hotkeys, i18n: &I18nManager) {
+    win.invoke_cancel_hotkey_capture();
+    let rows: Vec<crate::HotkeyRow> = ACTIONS
+        .iter()
+        .zip(keys.values())
+        .map(|(action, binding)| crate::HotkeyRow {
+            label: i18n.hotkey_label(action.id).into(),
+            binding: binding.as_str().into(),
+        })
+        .collect();
+    win.set_hotkeys(ModelRc::new(VecModel::from(rows)));
+}
+
+fn set_hotkey_draft(win: &SettingsWindow, index: usize, binding: SharedString) -> bool {
+    let model = win.get_hotkeys();
+    let Some(mut row) = model.row_data(index) else {
+        return false;
+    };
+    row.binding = binding;
+    model.set_row_data(index, row);
+    win.invoke_edited();
+    true
+}
+
+fn update_hotkey_labels(ui: &Player, keys: &Hotkeys) {
+    let labels: Vec<SharedString> = ACTIONS
+        .iter()
+        .map(|action| keys.label(action.id).into())
+        .collect();
+    ui.set_hotkey_labels(ModelRc::new(VecModel::from(labels)));
+}
+
 fn open_settings(state: &Rc<RefCell<App>>, ui: &Player) {
     let existing = state
         .borrow()
@@ -1211,7 +1715,13 @@ fn open_settings(state: &Rc<RefCell<App>>, ui: &Player) {
         Some(win) => win,
         None => {
             let Ok(win) = SettingsWindow::new() else {
-                ui.set_notice("設定画面を開けませんでした".into());
+                ui.set_notice(
+                    state
+                        .borrow()
+                        .i18n
+                        .tr("notice.settings_window_failed")
+                        .into(),
+                );
                 return;
             };
             let ui_weak = ui.as_weak();
@@ -1220,6 +1730,52 @@ fn open_settings(state: &Rc<RefCell<App>>, ui: &Player) {
             win.on_edited(move || {
                 if let (Some(ui), Some(win)) = (ui_weak.upgrade(), win_weak.upgrade()) {
                     st.borrow().update_settings_dirty(&ui, &win);
+                }
+            });
+            let win_weak = win.as_weak();
+            win.on_capture_hotkey(move |index, key, wheel, modifiers| {
+                let Some(win) = win_weak.upgrade() else {
+                    return false;
+                };
+                let Some(binding) = capture_binding(key.as_str(), wheel, modifiers as u8) else {
+                    return false;
+                };
+                set_hotkey_draft(&win, index as usize, binding.into())
+            });
+            let win_weak = win.as_weak();
+            win.on_reset_hotkey(move |index| {
+                if let (Some(win), Some(action)) = (win_weak.upgrade(), ACTIONS.get(index as usize))
+                {
+                    set_hotkey_draft(&win, index as usize, action.default.into());
+                }
+            });
+            let win_weak = win.as_weak();
+            win.on_clear_hotkey(move |index| {
+                if let Some(win) = win_weak.upgrade() {
+                    set_hotkey_draft(&win, index as usize, "".into());
+                }
+            });
+
+            let win_weak = win.as_weak();
+            win.window().on_winit_window_event(move |_, event| {
+                if matches!(event, WindowEvent::Focused(false))
+                    && let Some(win) = win_weak.upgrade()
+                {
+                    win.invoke_cancel_hotkey_capture();
+                }
+                EventResult::Propagate
+            });
+            let win_weak = win.as_weak();
+            let st = state.clone();
+            win.on_refresh_languages(move || {
+                if let Some(win) = win_weak.upgrade() {
+                    let mut app = st.borrow_mut();
+                    let idx = usize::try_from(win.get_language_index()).unwrap_or(0);
+                    let selected_code = app.settings_languages.get(idx).map_or_else(
+                        || crate::i18n::SYSTEM_LANGUAGE.to_owned(),
+                        |l| l.code.clone(),
+                    );
+                    app.refresh_settings_languages(&win, &selected_code);
                 }
             });
 
@@ -1256,6 +1812,30 @@ fn open_settings(state: &Rc<RefCell<App>>, ui: &Player) {
             let ui_weak = ui.as_weak();
             let win_weak = win.as_weak();
             let st = state.clone();
+            win.on_clear_recent(move || {
+                if let Some(win) = win_weak.upgrade() {
+                    let mut app = st.borrow_mut();
+                    let result = app.recent().and_then(Recent::clear);
+                    if result.is_ok()
+                        && let Some(ui) = ui_weak.upgrade().filter(Player::get_recent_menu_open)
+                    {
+                        app.refresh_recent(&ui);
+                    }
+                    win.set_recent_status(
+                        app.i18n
+                            .tr(if result.is_ok() {
+                                "status.recent_cleared"
+                            } else {
+                                "status.recent_clear_failed"
+                            })
+                            .into(),
+                    );
+                }
+            });
+
+            let ui_weak = ui.as_weak();
+            let win_weak = win.as_weak();
+            let st = state.clone();
             win.on_reset_section(move |section| {
                 if let (Some(ui), Some(win)) = (ui_weak.upgrade(), win_weak.upgrade()) {
                     st.borrow_mut().reset_settings_section(&ui, &win, &section);
@@ -1263,39 +1843,47 @@ fn open_settings(state: &Rc<RefCell<App>>, ui: &Player) {
             });
 
             let win_weak = win.as_weak();
+            let st = state.clone();
             win.on_open_data_dir(move || {
                 if let Some(win) = win_weak.upgrade() {
+                    let app = st.borrow();
                     match settings::data_dir() {
                         Ok(dir) => {
                             let _ = fs::create_dir_all(&dir);
                             match process::Command::new("explorer.exe").arg(&dir).spawn() {
                                 Ok(_) => win.set_tools_status("".into()),
-                                Err(_) => {
-                                    win.set_tools_status("data フォルダを開けませんでした".into())
-                                }
+                                Err(_) => win.set_tools_status(
+                                    app.i18n.tr("status.data_dir_open_failed").into(),
+                                ),
                             }
                         }
-                        Err(_) => win.set_tools_status("保存先を確認できませんでした".into()),
+                        Err(_) => {
+                            win.set_tools_status(app.i18n.tr("status.data_path_failed").into())
+                        }
                     }
                 }
             });
 
             let win_weak = win.as_weak();
+            let st = state.clone();
             win.on_open_settings_file(move || {
                 if let Some(win) = win_weak.upgrade() {
+                    let app = st.borrow();
                     match settings::settings_path() {
                         Ok(path) if path.exists() => {
                             match process::Command::new("explorer.exe").arg(&path).spawn() {
                                 Ok(_) => win.set_tools_status("".into()),
-                                Err(_) => win
-                                    .set_tools_status("settings.toml を開けませんでした".into()),
+                                Err(_) => win.set_tools_status(
+                                    app.i18n.tr("status.settings_open_failed").into(),
+                                ),
                             }
                         }
-                        Ok(_) => win.set_tools_status(
-                            "settings.toml はまだ作成されていません（設定を適用すると作成されます）"
-                                .into(),
-                        ),
-                        Err(_) => win.set_tools_status("保存先を確認できませんでした".into()),
+                        Ok(_) => {
+                            win.set_tools_status(app.i18n.tr("status.settings_not_created").into())
+                        }
+                        Err(_) => {
+                            win.set_tools_status(app.i18n.tr("status.data_path_failed").into())
+                        }
                     }
                 }
             });
@@ -1316,6 +1904,7 @@ fn open_settings(state: &Rc<RefCell<App>>, ui: &Player) {
             let st = state.clone();
             win.on_apply(move || {
                 if let (Some(ui), Some(win)) = (ui_weak.upgrade(), win_weak.upgrade()) {
+                    win.invoke_cancel_hotkey_capture();
                     st.borrow_mut().apply_settings(&ui, &win);
                 }
             });
@@ -1327,6 +1916,7 @@ fn open_settings(state: &Rc<RefCell<App>>, ui: &Player) {
                 if let (Some(ui), Some(win)) = (ui_weak.upgrade(), win_weak.upgrade())
                     && (!win.get_dirty() || st.borrow_mut().apply_settings(&ui, &win))
                 {
+                    win.invoke_cancel_hotkey_capture();
                     let _ = win.hide();
                 }
             });
@@ -1334,6 +1924,7 @@ fn open_settings(state: &Rc<RefCell<App>>, ui: &Player) {
             let win_weak = win.as_weak();
             win.on_cancel(move || {
                 if let Some(win) = win_weak.upgrade() {
+                    win.invoke_cancel_hotkey_capture();
                     let _ = win.hide();
                 }
             });
@@ -1357,9 +1948,12 @@ fn open_settings(state: &Rc<RefCell<App>>, ui: &Player) {
 
     {
         let mut app = state.borrow_mut();
+        app.i18n.sync_global(&win.global::<I18n>());
         let current = app.current_settings(ui);
         app.fill_settings_form(&win, &current);
+        win.global::<Theme>().set_light(app.is_light());
     }
+    win.set_lang_popup(false);
     win.set_device_popup(false);
     win.set_error_text("".into());
     win.set_cache_clear_status("".into());
@@ -1380,6 +1974,24 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
     let ui = Player::new()?;
     let loaded = settings::load();
     let initial = loaded.settings;
+    let mut i18n = I18nManager::load(&initial.language);
+    i18n.sync_global(&ui.global::<I18n>());
+    let startup_notice = loaded
+        .notice
+        .as_ref()
+        .map(|n| i18n.format_load_notice(n))
+        .or_else(|| {
+            i18n.take_load_error_file()
+                .map(|file| i18n.fmt("notice.lang_load_failed", &[("file", &file)]))
+        });
+    ui.on_shortcut_label(|id, labels| {
+        ACTIONS
+            .iter()
+            .position(|action| action.id == id.as_str())
+            .and_then(|index| labels.row_data(index))
+            .unwrap_or_default()
+    });
+    update_hotkey_labels(&ui, &initial.hotkeys);
     let (init_volume, init_muted) = initial.startup_volume();
     let init_speed = initial.startup_speed();
     let initial_logging = initial.logging;
@@ -1392,8 +2004,12 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
     ui.set_muted(init_muted);
     ui.set_speed_label(format!("{:.2}x", init_speed as f64 / 100.).into());
     ui.set_waves(initial.waves);
+    ui.set_range_percent(initial.range_percent);
     ui.set_minimap_visible(initial.minimap_visible);
     ui.set_minimap_height(initial.minimap_height as f32);
+    ui.set_theme_mode(initial.theme.to_index());
+    ui.global::<Theme>()
+        .set_light(initial.theme.resolve_light(false));
 
     let (updates, rx) = mpsc::channel();
     let app = Rc::new(RefCell::new(App {
@@ -1415,12 +2031,16 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
         device_entries: Vec::new(),
         device_watcher: None,
         prefs: initial.clone(),
+        recent: None,
         cache_epoch: Arc::new(AtomicU64::new(0)),
         expanded_height: None,
         always_on_top: false,
         size_locked: false,
+        os_light: false,
+        i18n,
         settings_win: None,
         settings_devices: Vec::new(),
+        settings_languages: Vec::new(),
         saved_settings: initial,
         settings_broken: loaded.syntax_error,
         logger: None,
@@ -1428,9 +2048,11 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
         audio_started: false,
         wave_complete: false,
         picking: false,
+        loop_wait_timer: Timer::default(),
+        loop_wait_token: 0,
     }));
     app.borrow().show_repeat(&ui);
-    if let Some(notice) = &loaded.notice {
+    if let Some(notice) = &startup_notice {
         ui.set_notice(notice.as_str().into());
     }
     if initial_logging {
@@ -1625,11 +2247,44 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
     }
     let state = app.clone();
     let weak = ui.as_weak();
+    ui.on_navigate(move || {
+        let Some(ui) = weak.upgrade().filter(|ui| ui.get_nav_open()) else {
+            return;
+        };
+        match state.borrow_mut().navigate(&ui) {
+            Ok(()) => ui.invoke_close_nav(),
+            Err(message) => ui.set_nav_error(message.into()),
+        }
+    });
+    let state = app.clone();
+    let weak = ui.as_weak();
+    ui.on_open_recent(move |index| {
+        if let Some(ui) = weak.upgrade() {
+            state.borrow_mut().open_recent(&ui, index as usize);
+        }
+    });
+    let state = app.clone();
+    let weak = ui.as_weak();
+    ui.on_remove_recent(move |index| {
+        if let Some(ui) = weak.upgrade() {
+            state.borrow_mut().remove_recent(&ui, index as usize);
+        }
+    });
+    let state = app.clone();
+    let weak = ui.as_weak();
+    ui.on_refresh_recent(move || {
+        if let Some(ui) = weak.upgrade() {
+            state.borrow_mut().refresh_recent(&ui);
+        }
+    });
+    let state = app.clone();
+    let weak = ui.as_weak();
     ui.on_action(move |cmd| {
         let Some(ui) = weak.upgrade() else {
             return;
         };
         match cmd.as_str() {
+            "goto" | "range" => ui.invoke_open_nav(cmd == "range"),
             "open" => state.borrow_mut().pick_file(&ui),
             "device-menu" => state.borrow_mut().refresh_devices(&ui),
             "settings" => open_settings(&state, &ui),
@@ -1664,6 +2319,9 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
             }
             "always-on-top" => state.borrow_mut().toggle_always_on_top(&ui),
             "size-locked" => state.borrow_mut().toggle_size_locked(&ui),
+            "theme-light" => state.borrow_mut().set_theme_mode(&ui, ThemeMode::Light),
+            "theme-dark" => state.borrow_mut().set_theme_mode(&ui, ThemeMode::Dark),
+            "theme-system" => state.borrow_mut().set_theme_mode(&ui, ThemeMode::System),
             "move" => {
                 ui.window().with_winit_window(|window| {
                     let _ = window.drag_window();
@@ -1710,19 +2368,15 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
             state.borrow_mut().minimap_drag(&ui, mode, pos, phase);
         }
     });
-    let weak = ui.as_weak();
-    ui.on_scroll(move |delta, zoom| {
-        if let Some(ui) = weak.upgrade() {
-            ui.invoke_action(
-                match (delta > 0, zoom) {
-                    (true, true) => "zoom-in",
-                    (false, true) => "zoom-out",
-                    (true, false) => "left",
-                    _ => "right",
-                }
-                .into(),
-            );
-        }
+    let state = app.clone();
+    ui.on_hotkey(move |key, wheel, modifiers| {
+        state
+            .borrow()
+            .prefs
+            .hotkeys
+            .action(key.as_str(), wheel, modifiers as u8)
+            .unwrap_or_default()
+            .into()
     });
     let state = app.clone();
     let weak = ui.as_weak();
@@ -1738,23 +2392,39 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
         state.borrow().hide_settings();
         slint::CloseRequestResponse::HideWindow
     });
-    ui.show()?;
-    {
-        let app_ref = app.borrow();
-        let target_h = base_window_height(
-            ui.get_waves(),
-            app_ref.prefs.minimap_visible,
-            app_ref.prefs.minimap_height,
-        );
-        if (target_h - 230.).abs() > 0.5 {
-            ui.window().with_winit_window(|window| {
+    let startup_error = Rc::new(RefCell::new(None));
+    let error = startup_error.clone();
+    let weak = ui.as_weak();
+    let state = app.clone();
+    slint::spawn_local(async move {
+        let Some(ui) = weak.upgrade() else { return };
+        // Slint creates the native window when the event loop starts. Attach before
+        // showing it so the first TaskbarButtonCreated notification is received.
+        let window = ui.window().winit_window().await;
+        if let Ok(window) = &window {
+            crate::taskbar::install(&ui, window);
+            state
+                .borrow_mut()
+                .set_os_theme(&ui, window.theme() == Some(WinitTheme::Light));
+            let app_ref = state.borrow();
+            let target_h = base_window_height(
+                ui.get_waves(),
+                app_ref.prefs.minimap_visible,
+                app_ref.prefs.minimap_height,
+            );
+            if (target_h - 230.).abs() > 0.5 {
                 window.set_min_inner_size(Some(LogicalSize::new(MIN_WIDTH, target_h)));
                 let scale = window.scale_factor();
                 let size = window.inner_size().to_logical::<f64>(scale);
                 let _ = window.request_inner_size(LogicalSize::new(size.width, target_h));
-            });
+            }
         }
-    }
+        if let Err(err) = ui.show() {
+            *error.borrow_mut() = Some(err);
+            let _ = slint::quit_event_loop();
+        }
+    })
+    .map_err(|e| slint::PlatformError::OtherError(Box::new(e)))?;
     let state = app.clone();
     let weak = ui.as_weak();
     let mut accepted = false;
@@ -1770,6 +2440,13 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
                         });
                     }
                 });
+            }
+            WindowEvent::ThemeChanged(theme) => {
+                if let Some(ui) = weak.upgrade() {
+                    state
+                        .borrow_mut()
+                        .set_os_theme(&ui, *theme == WinitTheme::Light);
+                }
             }
             WindowEvent::Focused(false) => {
                 if let Some(ui) = weak.upgrade() {
@@ -1790,13 +2467,14 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
     });
     if let Some(path) = path {
         app.borrow_mut().open(&ui, path, "open_argument");
-        if let Some(notice) = &loaded.notice
+        if let Some(notice) = &startup_notice
             && ui.get_notice().is_empty()
         {
             ui.set_notice(notice.as_str().into());
         }
     }
-    let result = slint::run_event_loop();
+    let result = slint::run_event_loop()
+        .and_then(|()| startup_error.borrow_mut().take().map_or(Ok(()), Err));
     let mut app = app.borrow_mut();
     app.settings_win = None;
     app.device_watcher = None;
@@ -1880,6 +2558,17 @@ mod tests {
         assert!((mid - 0.5).abs() < 1e-4);
         assert_eq!(menu_fade_out_opacity(Duration::from_millis(500)), None);
         assert_eq!(menu_fade_out_opacity(Duration::from_millis(750)), None);
+    }
+
+    #[test]
+    fn file_extension_and_explorer_select_helpers_format_paths() {
+        assert_eq!(file_extension_label(Path::new("track.mp3")), "MP3");
+        assert_eq!(file_extension_label(Path::new("C:/Music/曲.Flac")), "FLAC");
+        assert_eq!(file_extension_label(Path::new("no_extension")), "");
+        assert_eq!(
+            explorer_select_arg(Path::new(r"C:\My Music\sample track.wav")),
+            r#"/select,"C:\My Music\sample track.wav""#
+        );
     }
 
     #[test]

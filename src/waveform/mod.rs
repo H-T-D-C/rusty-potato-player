@@ -20,6 +20,7 @@ pub struct View {
     pub span: f64,
     pub width: usize,
     pub mini_height: usize,
+    pub light: bool,
 }
 
 impl Default for View {
@@ -29,11 +30,67 @@ impl Default for View {
             span: 1.,
             width: 800,
             mini_height: 16,
+            light: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Palette {
+    main_bg: Rgb8Pixel,
+    main_fg: Rgb8Pixel,
+    mini_bg: Rgb8Pixel,
+    mini_fg: Rgb8Pixel,
+}
+
+fn palette(light: bool) -> Palette {
+    if light {
+        Palette {
+            main_bg: Rgb8Pixel::new(227, 227, 227),
+            main_fg: Rgb8Pixel::new(59, 125, 184),
+            mini_bg: Rgb8Pixel::new(220, 220, 220),
+            mini_fg: Rgb8Pixel::new(136, 142, 150),
+        }
+    } else {
+        Palette {
+            main_bg: Rgb8Pixel::new(37, 37, 37),
+            main_fg: Rgb8Pixel::new(120, 180, 255),
+            mini_bg: Rgb8Pixel::new(60, 60, 60),
+            mini_fg: Rgb8Pixel::new(130, 136, 145),
         }
     }
 }
 
 impl View {
+    pub fn set_interval(
+        &mut self,
+        start: f64,
+        end: f64,
+        seconds: f64,
+        min_view_seconds: f64,
+    ) -> std::result::Result<(), &'static str> {
+        if !(0. ..=1.).contains(&start) || !(0. ..=1.).contains(&end) || end <= start {
+            return Err("err.nav_end_before_start");
+        }
+        let min_span = Self::min_span(seconds, min_view_seconds);
+        if end - start + f64::EPSILON < min_span {
+            return Err("err.nav_below_min_view");
+        }
+        self.set_bounds(start, end, min_span);
+        Ok(())
+    }
+
+    pub fn show_full(&mut self) {
+        self.start = 0.;
+        self.span = 1.;
+    }
+
+    fn set_bounds(&mut self, start: f64, end: f64, min_span: f64) {
+        // At the right edge 1 - (1 - min_span) can round below min_span.
+        self.span = (end - start).clamp(min_span, 1.);
+        self.start = start.clamp(0., 1. - self.span);
+    }
+
     fn min_span(seconds: f64, min_view_seconds: f64) -> f64 {
         if seconds.is_finite()
             && seconds > 0.
@@ -49,6 +106,24 @@ impl View {
     pub fn zoom(&mut self, factor: f64, seconds: f64, min_view_seconds: f64) {
         let span = (self.span * factor).clamp(Self::min_span(seconds, min_view_seconds), 1.);
         self.start = (self.start + (self.span - span) * 0.5).clamp(0., 1. - span);
+        self.span = span;
+    }
+
+    /// Zooms to `self.span * factor` while placing `focus` (0..=1) at `anchor`
+    /// (e.g. `0.25` for one quarter from the left edge) within the visible view,
+    /// clamped to `[0, 1]`.
+    pub fn zoom_at(
+        &mut self,
+        factor: f64,
+        focus: f64,
+        anchor: f64,
+        seconds: f64,
+        min_view_seconds: f64,
+    ) {
+        let span = (self.span * factor).clamp(Self::min_span(seconds, min_view_seconds), 1.);
+        let focus = focus.clamp(0., 1.);
+        let anchor = anchor.clamp(0., 1.);
+        self.start = (focus - span * anchor).clamp(0., 1. - span);
         self.span = span;
     }
 
@@ -69,8 +144,7 @@ impl View {
         let min_span = Self::min_span(seconds, min_view_seconds);
         let end = (anchor_start + anchor_span).clamp(min_span, 1.);
         let start = (anchor_start + delta).clamp(0., (end - min_span).max(0.));
-        self.start = start;
-        self.span = (end - start).clamp(min_span, 1. - start);
+        self.set_bounds(start, end, min_span);
     }
 
     pub fn resize_right_from(
@@ -84,8 +158,7 @@ impl View {
         let min_span = Self::min_span(seconds, min_view_seconds);
         let start = anchor_start.clamp(0., (1. - min_span).max(0.));
         let end = (anchor_start + anchor_span + delta).clamp((start + min_span).min(1.), 1.);
-        self.start = start;
-        self.span = (end - start).clamp(min_span, 1. - start);
+        self.set_bounds(start, end, min_span);
     }
 
     pub fn follow(&mut self, position: f64) {
@@ -266,11 +339,15 @@ pub fn analyze(
     let start_epoch = cache_epoch.load(Ordering::Acquire);
     let mut source = Source::open(path, None)?;
     let info = source.info;
+    let mut kbps = None;
     let (mut overview, mut complete, from_cache) = match cache_config
         .as_ref()
         .and_then(|cfg| cache::load(cfg, path, info.frames, info.rate))
     {
-        Some(cached) => (Overview::from_cached(cached), true, true),
+        Some(cached) => {
+            kbps = cached.kbps;
+            (Overview::from_cached(cached), true, true)
+        }
         None => (Overview::new(info.frames), false, false),
     };
     let scan_start = Instant::now();
@@ -278,8 +355,7 @@ pub fn analyze(
     let mut saved_cache = from_cache;
     let mut interval = Duration::from_millis(24);
     let mut last = Instant::now();
-    let mut last_mini = (0usize, 0usize);
-    let mut kbps = None;
+    let mut last_mini = (0usize, 0usize, false);
     loop {
         if !complete {
             if let Some(pcm) = source.next()? {
@@ -301,23 +377,24 @@ pub fn analyze(
             continue;
         }
         interval = Duration::from_millis(100);
-        let mini_dims = (view.width, view.mini_height.max(8));
-        let mini = if !complete || last_mini != mini_dims {
+        let colors = palette(view.light);
+        let mini_key = (view.width, view.mini_height.max(8), view.light);
+        let mini = if !complete || last_mini != mini_key {
             Some(render(
                 &overview.bars(View {
                     width: view.width,
                     ..Default::default()
                 }),
-                mini_dims.1,
-                Rgb8Pixel::new(60, 60, 60),
-                Rgb8Pixel::new(130, 136, 145),
+                mini_key.1,
+                colors.mini_bg,
+                colors.mini_fg,
                 false,
             ))
         } else {
             None
         };
         if complete {
-            last_mini = mini_dims;
+            last_mini = mini_key;
         }
         let bars = if complete
             && (view.span * (info.frames as f64 / overview.frames_per_peak as f64)
@@ -330,7 +407,7 @@ pub fn analyze(
                 None => {
                     let Some(new) = next else { return Ok(()) };
                     view = new;
-                    last_mini = (0, 0);
+                    last_mini = (0, 0, false);
                     continue;
                 }
             }
@@ -340,8 +417,8 @@ pub fn analyze(
         let main = render(
             &bars,
             56,
-            Rgb8Pixel::new(37, 37, 37),
-            Rgb8Pixel::new(120, 180, 255),
+            colors.main_bg,
+            colors.main_fg,
             complete && (view.span * info.frames as f64).round() <= info.rate as f64,
         );
         send(Images {
@@ -357,6 +434,7 @@ pub fn analyze(
             saved_cache = true;
             if let (Some(cfg), Some(elapsed)) = (&cache_config, scan_elapsed) {
                 let snapshot = CachedOverview {
+                    kbps,
                     total_frames: info.frames,
                     sample_rate: info.rate,
                     frames_per_peak: overview.frames_per_peak,
@@ -375,7 +453,47 @@ pub fn analyze(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn numeric_interval_validates_before_changing_view() {
+        let mut view = View::default();
+        view.set_interval(0.2, 0.4, 100., 1.).unwrap();
+        assert_eq!((view.start, view.span), (0.2, 0.2));
+        let before = view;
+        for (start, end) in [(0.4, 0.2), (0.3, 0.3), (0.4, 0.409), (0.5, 1.1)] {
+            assert!(view.set_interval(start, end, 100., 1.).is_err());
+            assert_eq!(view, before);
+        }
+        view.set_interval(0.8, 1., 100., 20.).unwrap();
+        assert_eq!(view.span, 0.2);
+        view.set_interval(0., 1., 0.2, 1.).unwrap();
+        assert_eq!(view.span, 1.);
+    }
     use super::*;
+    #[test]
+    fn full_track_after_subsecond_zoom() {
+        for min_view in [1., 0.5, 0.05] {
+            let mut view = View::default();
+            view.zoom_at(0., 0.4, 0.25, 100., min_view);
+            view.show_full();
+            assert_eq!(view, View::default());
+        }
+    }
+
+    #[test]
+    fn minimap_minimum_at_track_end() {
+        for seconds in [10., 60., 100., 180., 240., 3600.] {
+            for min in [1., 0.05] {
+                let mut view = View::default();
+                view.resize_left_from(0., 1., 1., seconds, min);
+                assert!((view.span * seconds - min).abs() < 0.0001);
+                assert!((view.start + view.span - 1.).abs() * seconds < 0.0001);
+                view.resize_right_from(view.start, view.span, -0.2, seconds, min);
+                assert!((view.span * seconds - min).abs() < 0.0001);
+                assert!((view.start + view.span - 1.).abs() * seconds < 0.0001);
+            }
+        }
+    }
+
     #[test]
     fn partial_packets_preserve_both_channels_and_the_last_peak() {
         let mut overview = Overview::new(131_073);
@@ -523,6 +641,36 @@ mod tests {
             );
             assert!(v.start >= 0.0 && v.start + v.span <= 1.0 + 1e-12);
         }
+
+        // Playhead-anchored zoom at 1/4 from the left edge:
+        // (track_sec, init_span_sec, pos_sec, factor, min_sec, exp_start_sec, exp_end_sec)
+        let anchor_cases = [
+            // 100s track, full -> 50s width with playhead at 40s -> 40 - 12.5 = 27.5..77.5s
+            (100.0, 100.0, 40.0, 0.5, 1.0, 27.5, 77.5),
+            // Zoom in near start (pos=2s, new span=20s -> 2 - 5 = -3 -> clamped to 0..20s)
+            (100.0, 40.0, 2.0, 0.5, 1.0, 0.0, 20.0),
+            // Zoom in near end (pos=95s, new span=20s -> 95 - 5 = 90 -> clamped to 80..100s)
+            (100.0, 40.0, 95.0, 0.5, 1.0, 80.0, 100.0),
+            // Zoom out from 20s -> 40s with playhead at 50s -> 50 - 10 = 40..80s
+            (100.0, 20.0, 50.0, 2.0, 1.0, 40.0, 80.0),
+            // Deep zoom clamps to min_view = 1s at pos=60s -> 59.75..60.75s
+            (100.0, 20.0, 60.0, 0.001, 1.0, 59.75, 60.75),
+        ];
+        for (total, w, pos, factor, min_s, exp_s, exp_e) in anchor_cases {
+            let mut v = View {
+                start: 0.0,
+                span: w / total,
+                ..Default::default()
+            };
+            v.zoom_at(factor, pos / total, 0.25, total, min_s);
+            let actual_s = v.start * total;
+            let actual_e = (v.start + v.span) * total;
+            assert!(
+                (actual_s - exp_s).abs() < EPS && (actual_e - exp_e).abs() < EPS,
+                "zoom_at case total={total} w={w} pos={pos} x{factor}: got [{actual_s}, {actual_e}], expected [{exp_s}, {exp_e}]"
+            );
+            assert!(v.start >= 0.0 && v.start + v.span <= 1.0 + 1e-12);
+        }
     }
 
     #[test]
@@ -599,6 +747,8 @@ mod tests {
         assert_eq!(second.len(), 1);
         assert!(second[0].complete);
         assert!(second[0].from_cache);
+        assert_eq!(first.last().unwrap().kbps, Some(768));
+        assert_eq!(second[0].kbps, first.last().unwrap().kbps);
 
         // 3rd run with corrupted cache: falls back cleanly to rescanning.
         let wfp = cache_dir.join(format!("{}.wfp", cache::key_for_path(&wav_path)));
@@ -607,7 +757,7 @@ mod tests {
         tx.send(View::default()).unwrap();
         let mut hold = Some(tx);
         let mut third = Vec::new();
-        analyze(&wav_path, rx, Some(cfg), epoch, |img| {
+        analyze(&wav_path, rx, Some(cfg), epoch.clone(), |img| {
             if img.complete {
                 hold.take();
             }
@@ -616,6 +766,55 @@ mod tests {
         .unwrap();
         assert!(third.last().unwrap().complete);
         assert!(!third.last().unwrap().from_cache);
+
+        // 4th run: toggling view.light re-renders both main and minimap with light palette.
+        let (tx, rx) = mpsc::channel();
+        let dark_view = View {
+            width: 32,
+            mini_height: 12,
+            light: false,
+            ..Default::default()
+        };
+        let light_view = View {
+            light: true,
+            ..dark_view
+        };
+        tx.send(dark_view).unwrap();
+        let mut hold = Some(tx);
+        let mut themed = Vec::new();
+        analyze(&wav_path, rx, None, epoch, |img| {
+            if img.complete && themed.iter().all(|prev: &Images| !prev.view.light) {
+                if !img.view.light {
+                    if let Some(sender) = hold.as_ref() {
+                        let _ = sender.send(light_view);
+                    }
+                } else {
+                    hold.take();
+                }
+            } else if img.view.light {
+                hold.take();
+            }
+            themed.push(img);
+        })
+        .unwrap();
+        let dark_img = themed
+            .iter()
+            .find(|img| img.complete && !img.view.light)
+            .unwrap();
+        let light_img = themed
+            .iter()
+            .find(|img| img.complete && img.view.light)
+            .unwrap();
+        assert_eq!(dark_img.main.as_slice()[0], palette(false).main_bg);
+        assert_eq!(light_img.main.as_slice()[0], palette(true).main_bg);
+        assert_eq!(
+            dark_img.mini.as_ref().unwrap().as_slice()[0],
+            palette(false).mini_bg
+        );
+        assert_eq!(
+            light_img.mini.as_ref().unwrap().as_slice()[0],
+            palette(true).mini_bg
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

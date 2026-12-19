@@ -3,9 +3,13 @@
 mod app;
 mod audio;
 mod dialog;
+mod hotkeys;
+mod i18n;
 mod logger;
 mod playback;
+mod recent;
 mod settings;
+mod taskbar;
 mod waveform;
 
 slint::include_modules!();

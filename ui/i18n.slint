@@ -1,0 +1,189 @@
+export global I18n {
+    // Top menu bar
+    in-out property <string> menu-file: "ファイル";
+    in-out property <string> menu-playback: "再生";
+    in-out property <string> menu-view: "表示";
+    in-out property <string> menu-other: "その他";
+
+    // File menu
+    in-out property <string> menu-file-open: "開く…";
+    in-out property <string> menu-file-recent: "最近再生した曲";
+    in-out property <string> menu-file-open-location: "ファイルの場所を開く";
+    in-out property <string> menu-file-open-terminal: "ターミナルで開く";
+    in-out property <string> menu-file-settings: "設定…";
+    in-out property <string> menu-file-exit: "終了";
+
+    // Playback menu
+    in-out property <string> menu-play: "再生";
+    in-out property <string> menu-pause: "一時停止";
+    in-out property <string> menu-stop: "停止";
+    in-out property <string> menu-home: "先頭へ戻る";
+    in-out property <string> menu-goto: "指定時刻へ移動";
+    in-out property <string> menu-faster: "速度を上げる";
+    in-out property <string> menu-slower: "速度を下げる";
+    in-out property <string> menu-normal-speed: "等速に戻す";
+    in-out property <string> menu-loop-settings: "ループ設定";
+
+    // Loop submenu
+    in-out property <string> menu-loop-set-a: "始点 A を設定";
+    in-out property <string> menu-loop-set-b: "終点 B を設定";
+    in-out property <string> menu-loop-toggle: "ループ切替";
+    in-out property <string> menu-loop-track: "1曲ループ";
+    in-out property <string> menu-loop-clear: "ループ解除";
+
+    // View menu & submenus
+    in-out property <string> menu-always-on-top: "常に最前面";
+    in-out property <string> menu-lock-window-size: "ウィンドウサイズ固定";
+    in-out property <string> menu-waveform: "波形";
+    in-out property <string> menu-theme-mode: "モード";
+    in-out property <string> menu-fullscreen: "全画面表示";
+    in-out property <string> menu-show-waveform: "波形を表示";
+    in-out property <string> menu-zoom-in: "拡大";
+    in-out property <string> menu-zoom-out: "縮小";
+    in-out property <string> menu-show-full: "曲全体を表示";
+    in-out property <string> menu-show-range: "指定範囲を表示";
+    in-out property <string> menu-theme-light: "ライト";
+    in-out property <string> menu-theme-dark: "ダーク";
+    in-out property <string> menu-theme-system: "システム";
+
+    // Other menu
+    in-out property <string> menu-mute-toggle: "ミュート切替";
+    in-out property <string> menu-output-device: "出力機器";
+    in-out property <string> menu-about: "バージョン情報";
+
+    // Main player chrome
+    in-out property <string> player-no-track: "再生するファイルがありません";
+    in-out property <string> player-drop-or-open: "ここにドロップ、または Ctrl+O";
+    in-out property <string> player-minimize: "最小化";
+    in-out property <string> player-maximize: "最大化";
+    in-out property <string> player-restore-window: "元のサイズに戻す";
+    in-out property <string> player-close: "閉じる";
+    in-out property <string> player-range-prefix: "表示範囲:";
+    in-out property <string> player-loop-ab: "ループ: A–B";
+    in-out property <string> player-loop-track: "ループ: 1曲";
+    in-out property <string> player-loop-off: "ループ: オフ";
+    in-out property <string> player-recent-empty: "履歴はありません";
+
+    // Numeric seek / range modal
+    in-out property <string> nav-title-range: "指定範囲を表示";
+    in-out property <string> nav-title-goto: "指定時刻へ移動";
+    in-out property <string> nav-hint: "秒または曲全体の割合（例 12.5、25%）";
+    in-out property <string> nav-label-start: "開始";
+    in-out property <string> nav-label-target: "移動先";
+    in-out property <string> nav-label-end: "終了";
+    in-out property <string> nav-cancel: "キャンセル";
+    in-out property <string> nav-confirm-range: "表示";
+    in-out property <string> nav-confirm-goto: "移動";
+
+    // Taskbar tooltips
+    in-out property <string> taskbar-play: "再生";
+    in-out property <string> taskbar-pause: "一時停止";
+    in-out property <string> taskbar-stop: "停止";
+    in-out property <string> taskbar-home: "先頭へ戻る";
+    in-out property <string> taskbar-mute: "ミュート";
+    in-out property <string> taskbar-unmute: "ミュート解除";
+
+    // Settings window
+    in-out property <string> settings-window-title: "設定 - Rusty Potato Player";
+    in-out property <string> settings-title: "設定";
+    in-out property <string> settings-cat-general: "一般";
+    in-out property <string> settings-cat-audio: "音声・再生";
+    in-out property <string> settings-cat-waveform: "波形";
+    in-out property <string> settings-cat-advanced: "詳細・ログ";
+    in-out property <string> settings-cat-hotkeys: "ホットキー";
+
+    in-out property <string> settings-reset: "初期化";
+    in-out property <string> settings-reset-all-hotkeys: "一括初期化";
+    in-out property <string> settings-reset-defaults: "すべて初期化";
+    in-out property <string> settings-clear: "クリア";
+    in-out property <string> settings-refresh: "更新";
+    in-out property <string> settings-cancel: "キャンセル";
+    in-out property <string> settings-apply: "適用";
+    in-out property <string> settings-ok: "OK";
+    in-out property <string> settings-dirty: "未適用の変更があります";
+
+    // Settings: General
+    in-out property <string> settings-general-title: "一般設定";
+    in-out property <string> settings-general-desc: "言語、モード、起動時の復元、既定値を設定します。";
+    in-out property <string> settings-language: "言語";
+    in-out property <string> settings-language-system: "システム（OS に合わせる）";
+    in-out property <string> settings-theme: "モード";
+    in-out property <string> settings-startup-restore: "起動時の復元";
+    in-out property <string> settings-restore-volume: "前回の音量を復元";
+    in-out property <string> settings-restore-speed: "前回の再生速度を復元";
+    in-out property <string> settings-restore-loop-track: "前回の 1曲ループを復元";
+    in-out property <string> settings-default-volume: "既定の音量";
+    in-out property <string> settings-default-volume-unit: "%（0〜100）";
+    in-out property <string> settings-default-volume-hint: "「前回の音量を復元」がオフのとき、起動時にこの音量で開始します。範囲ループ（A–B）は曲を開くたびに解除され、設定には保存されません。";
+    in-out property <string> settings-recent: "履歴";
+    in-out property <string> settings-remember-recent: "最近再生した曲を記録する";
+    in-out property <string> settings-recent-limit: "履歴の保存件数";
+    in-out property <string> settings-recent-limit-unit: "件";
+    in-out property <string> settings-clear-recent: "履歴を全て削除";
+
+    // Settings: Audio & Playback
+    in-out property <string> settings-audio-title: "音声・再生";
+    in-out property <string> settings-audio-desc: "出力機器と再生操作の刻み幅を設定します。";
+    in-out property <string> settings-output-device: "出力機器";
+    in-out property <string> settings-output-device-default: "Windows の既定";
+    in-out property <string> settings-output-device-hint: "指定機器が切断された場合は自動で Windows の既定出力に切り替わり、スピーカーから音が出る場合があります。再接続時は自動で戻ります。";
+    in-out property <string> settings-step-section: "操作の刻み幅";
+    in-out property <string> settings-skip-seconds: "スキップ秒数";
+    in-out property <string> settings-skip-unit: "秒（← / →）";
+    in-out property <string> settings-nudge-seconds: "微小移動";
+    in-out property <string> settings-nudge-unit: "秒（, / .）";
+    in-out property <string> settings-volume-step-key: "音量変更（キー）";
+    in-out property <string> settings-volume-step-key-unit: "%（↑ / ↓）";
+    in-out property <string> settings-volume-step-wheel: "音量変更（ホイール）";
+    in-out property <string> settings-volume-step-wheel-unit: "%";
+    in-out property <string> settings-speed-step: "速度変更";
+    in-out property <string> settings-speed-step-unit: "%（A / D）";
+    in-out property <string> settings-loop-wait: "曲の切替待機時間";
+    in-out property <string> settings-loop-wait-unit: "秒（1曲ループ再開・0〜60）";
+
+    // Settings: Waveform
+    in-out property <string> settings-waveform-title: "波形設定";
+    in-out property <string> settings-waveform-desc: "波形表示、ミニマップ、選択的キャッシュを設定します。";
+    in-out property <string> settings-waveform-section: "波形";
+    in-out property <string> settings-show-waves: "波形を表示する（W）";
+    in-out property <string> settings-min-view: "最小表示幅";
+    in-out property <string> settings-min-view-unit: "秒（0.05〜60）";
+    in-out property <string> settings-zoom-factor: "ズーム倍率";
+    in-out property <string> settings-zoom-factor-unit: "倍（1.1〜10）";
+    in-out property <string> settings-scroll-seconds: "スクロール幅";
+    in-out property <string> settings-scroll-unit: "秒（0.01〜60）";
+    in-out property <string> settings-minimap-section: "ミニマップ";
+    in-out property <string> settings-show-minimap: "ミニマップを表示する";
+    in-out property <string> settings-minimap-height: "ミニマップ高さ";
+    in-out property <string> settings-minimap-height-unit: "px（8〜64）";
+    in-out property <string> settings-cache-section: "波形キャッシュ（.wfp）";
+    in-out property <string> settings-cache-enabled: "解析に時間がかかった曲の概要を保存する";
+    in-out property <string> settings-cache-threshold: "保存する生成時間";
+    in-out property <string> settings-cache-threshold-unit: "秒以上かかった曲のみ保存";
+    in-out property <string> settings-cache-limit: "キャッシュ容量上限";
+    in-out property <string> settings-cache-clear-label: "手動クリア";
+    in-out property <string> settings-cache-clear-button: "キャッシュを今すぐ削除";
+    in-out property <string> settings-cache-hint: "上限超過時は古い順に削除します。保存オフでも削除できます。";
+
+    // Settings: Advanced & Logs
+    in-out property <string> settings-advanced-title: "詳細・ログ";
+    in-out property <string> settings-advanced-desc: "デバッグログとポータブルデータの保存先を管理します。";
+    in-out property <string> settings-logging: "ログファイルを出力する";
+    in-out property <string> settings-logging-hint-1: "ログは自動で削除されません。不要になったファイルは手動で削除してください。";
+    in-out property <string> settings-logging-hint-2: "保存先: 実行ファイルと同じフォルダーの data\\logs\\（既定オフ）";
+    in-out property <string> settings-portable-section: "ポータブルデータ";
+    in-out property <string> settings-open-data-dir: "data フォルダを開く";
+    in-out property <string> settings-open-settings-file: "settings.toml を開く";
+    in-out property <string> settings-tools-hint: "settings.toml はメモ帳で編集できます（アプリ終了後に編集してください）。";
+
+    // Settings: Hotkeys
+    in-out property <string> settings-hotkeys-hint-1: "欄をクリックして、キーを押すか欄の上でホイールを回します。";
+    in-out property <string> settings-hotkeys-hint-wheel: "ホイールの割り当ては波形上で有効です。";
+    in-out property <string> settings-hotkeys-hint-cancel: "Esc で登録を中止";
+    in-out property <string> settings-hotkeys-hint-unsupported: "このキーは登録できません。Esc で登録を中止。";
+    in-out property <string> settings-hotkeys-capturing: "入力待ち… (Escでキャンセル)";
+    in-out property <string> settings-hotkeys-unassigned: "未割り当て";
+
+    // Background worker notice
+    in-out property <string> notice-log-write-failed: "ログを書き込めません。保存先を確認してください";
+}
