@@ -177,6 +177,8 @@ Windows x64 の Release ビルドで、24秒・44.1 kHz・ステレオのテス�
 
 ### ハードウェアアクセラレーションの試験
 
+**2026-12-19 の結果**　[1時間 MP3 の描画比較](waveform-gpu.md)では、GPU で初回波形が約517 ms遅れ、拡大時の改善も確認できなかった。現行の描画方式を維持する。以下は比較手順と再検討時の条件。
+
 1. 波形の集計と画像生成は CPU で共通化する。Slint の [Winit レンダラー](https://docs.slint.dev/latest/docs/slint/guide/backends-and-renderers/backend_winit/)だけを `winit-software` と `winit-femtovg` で切り替える。比較用ビルドには[両方の描画機能](https://docs.rs/slint/latest/slint/docs/cargo_features/index.html)を含める。
 2. 解析済みの同じ波形で、ページ内の再生線だけの更新、ページ切り替え、連続ズームによる画像更新を分けて測る。GPU への画像転送で連続ズームだけが遅くなる可能性も調べる。
 3. 設定を用意する場合は「ハードウェアアクセラレーションを使用（再起動後に反映）」を既定オフで試す。[BackendSelector](https://docs.rs/slint/latest/slint/struct.BackendSelector.html) で起動時に選択する。GPU の初期化に失敗しても次回は CPU で起動できること、両方式で日本語と操作ボタンが表示できることを確認する。
