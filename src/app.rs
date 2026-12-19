@@ -2,13 +2,14 @@ use crate::{
     Player, SettingsWindow,
     audio::{self, Command, DeviceEntry, Event, decoder::Info},
     dialog::{self, AUDIO_EXTENSIONS},
+    hotkeys::{ACTIONS, Hotkeys, capture_binding},
     logger::Logger,
     playback::{LoopRange, Repeat, Transport, position_fraction, position_frame, step_frame, time},
     settings::{self, Settings},
     waveform::{self, Images, View, cache::CacheConfig},
 };
 use slint::{
-    ComponentHandle, Image, ModelRc, SharedString, Timer, TimerMode, VecModel,
+    ComponentHandle, Image, Model, ModelRc, SharedString, Timer, TimerMode, VecModel,
     winit_030::{
         EventResult, WinitWindowAccessor,
         winit::{
@@ -325,6 +326,7 @@ impl App {
     }
 
     fn fill_settings_form(&mut self, win: &SettingsWindow, target: &Settings) {
+        fill_hotkey_form(win, &target.hotkeys);
         // General
         win.set_restore_volume(target.restore_volume);
         win.set_restore_speed(target.restore_speed);
@@ -357,6 +359,7 @@ impl App {
     fn reset_settings_section(&mut self, ui: &Player, win: &SettingsWindow, section: &str) {
         let d = Settings::default();
         match section {
+            "hotkeys" => fill_hotkey_form(win, &d.hotkeys),
             "general" => {
                 win.set_restore_volume(d.restore_volume);
                 win.set_restore_speed(d.restore_speed);
@@ -482,6 +485,12 @@ impl App {
             cache_threshold_ms,
             cache_limit_bytes,
             logging: win.get_logging(),
+            hotkeys: Hotkeys::parse(
+                win.get_hotkeys()
+                    .iter()
+                    .map(|row| row.binding.into())
+                    .collect(),
+            )?,
         })
     }
 
@@ -520,6 +529,10 @@ impl App {
         let minimap_changed = next.minimap_visible != prev.minimap_visible
             || next.minimap_height != prev.minimap_height;
         self.prefs = next.clone();
+        if prev.hotkeys != next.hotkeys {
+            update_hotkey_labels(ui, &next.hotkeys);
+            self.show_repeat(ui);
+        }
         if minimap_changed {
             ui.set_minimap_visible(next.minimap_visible);
             ui.set_minimap_height(next.minimap_height as f32);
@@ -1008,14 +1021,22 @@ impl App {
                     (f % rate) * 1000 / rate
                 )
             };
+            let keys = &self.prefs.hotkeys;
             label = match b {
-                Some(end) => format!(
-                    "A  {}    B  {}      L  切替    X  解除",
-                    stamp(start),
-                    stamp(end)
-                ),
-                None => format!("A  {}      O  終点を設定    X  解除", stamp(start)),
+                Some(end) => format!("A  {}    B  {}", stamp(start), stamp(end)),
+                None => format!("A  {}", stamp(start)),
             };
+            let (command, caption) = if b.is_some() {
+                ("loop", "切替")
+            } else {
+                ("loop-b", "終点を設定")
+            };
+            for (command, caption) in [(command, caption), ("loop-clear", "解除")] {
+                let shortcut = keys.label(command);
+                if !shortcut.is_empty() {
+                    label.push_str(&format!("    {shortcut}  {caption}"));
+                }
+            }
         }
         ui.set_loop_info(label.into());
     }
@@ -1308,6 +1329,38 @@ impl App {
     }
 }
 
+fn fill_hotkey_form(win: &SettingsWindow, keys: &Hotkeys) {
+    win.invoke_cancel_hotkey_capture();
+    let rows: Vec<crate::HotkeyRow> = ACTIONS
+        .iter()
+        .zip(keys.values())
+        .map(|(action, binding)| crate::HotkeyRow {
+            label: action.label.into(),
+            binding: binding.as_str().into(),
+        })
+        .collect();
+    win.set_hotkeys(ModelRc::new(VecModel::from(rows)));
+}
+
+fn set_hotkey_draft(win: &SettingsWindow, index: usize, binding: SharedString) -> bool {
+    let model = win.get_hotkeys();
+    let Some(mut row) = model.row_data(index) else {
+        return false;
+    };
+    row.binding = binding;
+    model.set_row_data(index, row);
+    win.invoke_edited();
+    true
+}
+
+fn update_hotkey_labels(ui: &Player, keys: &Hotkeys) {
+    let labels: Vec<SharedString> = ACTIONS
+        .iter()
+        .map(|action| keys.label(action.id).into())
+        .collect();
+    ui.set_hotkey_labels(ModelRc::new(VecModel::from(labels)));
+}
+
 fn open_settings(state: &Rc<RefCell<App>>, ui: &Player) {
     let existing = state
         .borrow()
@@ -1329,7 +1382,39 @@ fn open_settings(state: &Rc<RefCell<App>>, ui: &Player) {
                     st.borrow().update_settings_dirty(&ui, &win);
                 }
             });
+            let win_weak = win.as_weak();
+            win.on_capture_hotkey(move |index, key, wheel, modifiers| {
+                let Some(win) = win_weak.upgrade() else {
+                    return false;
+                };
+                let Some(binding) = capture_binding(key.as_str(), wheel, modifiers as u8) else {
+                    return false;
+                };
+                set_hotkey_draft(&win, index as usize, binding.into())
+            });
+            let win_weak = win.as_weak();
+            win.on_reset_hotkey(move |index| {
+                if let (Some(win), Some(action)) = (win_weak.upgrade(), ACTIONS.get(index as usize))
+                {
+                    set_hotkey_draft(&win, index as usize, action.default.into());
+                }
+            });
+            let win_weak = win.as_weak();
+            win.on_clear_hotkey(move |index| {
+                if let Some(win) = win_weak.upgrade() {
+                    set_hotkey_draft(&win, index as usize, "".into());
+                }
+            });
 
+            let win_weak = win.as_weak();
+            win.window().on_winit_window_event(move |_, event| {
+                if matches!(event, WindowEvent::Focused(false))
+                    && let Some(win) = win_weak.upgrade()
+                {
+                    win.invoke_cancel_hotkey_capture();
+                }
+                EventResult::Propagate
+            });
             let win_weak = win.as_weak();
             let st = state.clone();
             win.on_refresh_devices(move || {
@@ -1423,6 +1508,7 @@ fn open_settings(state: &Rc<RefCell<App>>, ui: &Player) {
             let st = state.clone();
             win.on_apply(move || {
                 if let (Some(ui), Some(win)) = (ui_weak.upgrade(), win_weak.upgrade()) {
+                    win.invoke_cancel_hotkey_capture();
                     st.borrow_mut().apply_settings(&ui, &win);
                 }
             });
@@ -1434,6 +1520,7 @@ fn open_settings(state: &Rc<RefCell<App>>, ui: &Player) {
                 if let (Some(ui), Some(win)) = (ui_weak.upgrade(), win_weak.upgrade())
                     && (!win.get_dirty() || st.borrow_mut().apply_settings(&ui, &win))
                 {
+                    win.invoke_cancel_hotkey_capture();
                     let _ = win.hide();
                 }
             });
@@ -1441,6 +1528,7 @@ fn open_settings(state: &Rc<RefCell<App>>, ui: &Player) {
             let win_weak = win.as_weak();
             win.on_cancel(move || {
                 if let Some(win) = win_weak.upgrade() {
+                    win.invoke_cancel_hotkey_capture();
                     let _ = win.hide();
                 }
             });
@@ -1487,6 +1575,14 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
     let ui = Player::new()?;
     let loaded = settings::load();
     let initial = loaded.settings;
+    ui.on_shortcut_label(|id, labels| {
+        ACTIONS
+            .iter()
+            .position(|action| action.id == id.as_str())
+            .and_then(|index| labels.row_data(index))
+            .unwrap_or_default()
+    });
+    update_hotkey_labels(&ui, &initial.hotkeys);
     let (init_volume, init_muted) = initial.startup_volume();
     let init_speed = initial.startup_speed();
     let initial_logging = initial.logging;
@@ -1830,19 +1926,15 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
             state.borrow_mut().minimap_drag(&ui, mode, pos, phase);
         }
     });
-    let weak = ui.as_weak();
-    ui.on_scroll(move |delta, zoom| {
-        if let Some(ui) = weak.upgrade() {
-            ui.invoke_action(
-                match (delta > 0, zoom) {
-                    (true, true) => "zoom-in",
-                    (false, true) => "zoom-out",
-                    (true, false) => "left",
-                    _ => "right",
-                }
-                .into(),
-            );
-        }
+    let state = app.clone();
+    ui.on_hotkey(move |key, wheel, modifiers| {
+        state
+            .borrow()
+            .prefs
+            .hotkeys
+            .action(key.as_str(), wheel, modifiers as u8)
+            .unwrap_or_default()
+            .into()
     });
     let state = app.clone();
     let weak = ui.as_weak();

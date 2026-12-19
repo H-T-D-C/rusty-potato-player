@@ -1,5 +1,5 @@
 import { InputBox } from "settings.slint";
-export { SettingsWindow } from "settings.slint";
+export { SettingsWindow, HotkeyRow } from "settings.slint";
 
 struct MenuEntry {
     name: string,
@@ -148,7 +148,13 @@ export component Player inherits Window {
     callback select-range(float, float);
     callback minimap-drag(int, float, int);
     callback gain(float);
-    callback scroll(int, bool);
+    in property <[string]> hotkey-labels;
+    pure callback shortcut-label(string, [string]) -> string;
+    callback hotkey(string, int, int) -> string;
+
+    function modifier-mask(control: bool, shift: bool, alt: bool, meta: bool) -> int {
+        return (control ? 1 : 0) + (shift ? 2 : 0) + (alt ? 4 : 0) + (meta ? 8 : 0);
+    }
     callback refresh();
     callback wake();
     callback menu-bar-hover(int);
@@ -204,10 +210,6 @@ export component Player inherits Window {
                 if (e.text == Key.Escape) { root.close-nav(); }
                 return accept;
             }
-            if (e.modifiers.control && (e.text == "g" || e.text == "r")) {
-                root.menu-select(e.text == "g" ? "goto" : "range");
-                return accept;
-            }
             if (e.text == Key.Escape) {
                 if (root.menu >= 0) {
                     root.menu-close-now();
@@ -216,28 +218,11 @@ export component Player inherits Window {
                 }
                 return accept;
             }
-            if (e.text == " ") {root.action("play"); return accept;}
-            if (e.text == Key.LeftArrow) {root.action("back"); return accept;}
-            if (e.text == Key.RightArrow) {root.action("forward"); return accept;}
-            if (e.text == ",") {root.action("nudge-back"); return accept;}
-            if (e.text == ".") {root.action("nudge-forward"); return accept;}
-            if (e.text == Key.UpArrow) {root.action("louder"); return accept;}
-            if (e.text == Key.DownArrow) {root.action("quieter"); return accept;}
-            if (e.text == Key.Home) {root.action("home"); return accept;}
-            if (e.text == Key.End) {root.action("stop"); return accept;}
-            if (e.modifiers.control && e.text == "o") {root.action("open"); return accept;}
-            if (e.modifiers.control && (e.text == "+" || e.text == "=" || e.text == ";")) {root.action("zoom-in"); return accept;}
-            if (e.modifiers.control && e.text == "-") {root.action("zoom-out"); return accept;}
-            if (e.modifiers.control && e.text == "0") {root.action("full"); return accept;}
-            if (e.text == "m") {root.action("mute"); return accept;}
-            if (e.text == "w") {root.action("waves"); return accept;}
-            if (e.text == "l") {root.action("loop"); return accept;}
-            if (e.text == "i") {root.action("loop-a"); return accept;}
-            if (e.text == "o") {root.action("loop-b"); return accept;}
-            if (e.text == "x") {root.action("loop-clear"); return accept;}
-            if (e.text == "a") {root.action("slower"); return accept;}
-            if (e.text == "d") {root.action("faster"); return accept;}
-            if (e.text == "s") {root.action("normal"); return accept;}
+            let cmd = root.hotkey(e.text, 0, root.modifier-mask(e.modifiers.control, e.modifiers.shift, e.modifiers.alt, e.modifiers.meta));
+            if (cmd != "") {
+                root.menu-select(cmd);
+                return accept;
+            }
             return reject;
         }
     }
@@ -416,7 +401,11 @@ export component Player inherits Window {
             select(a, b) => { root.select-range(root.start + a * root.span, root.start + b * root.span); }
             drag(p, done) => { root.scrub(root.start + p * root.span, done); }
             scroll-event(e) => {
-                root.scroll(e.delta-y > 0px ? 1 : -1, e.modifiers.control);
+                if (e.delta-y == 0px) { return reject; }
+                let cmd = root.hotkey("", e.delta-y > 0px ? 1 : -1,
+                    root.modifier-mask(e.modifiers.control, e.modifiers.shift, e.modifiers.alt, e.modifiers.meta));
+                if (cmd == "") { return reject; }
+                root.action(cmd);
                 return accept;
             }
         }
@@ -626,20 +615,20 @@ export component Player inherits Window {
     // Menu definitions
     private property <[MenuEntry]> items:
         menu == 0 ? [
-            {name: "開く…", shortcut: "Ctrl+O", cmd: "open", checked: false, sep: false, submenu: false, disabled: false},
+            {name: "開く…", shortcut: root.shortcut-label("open", root.hotkey-labels), cmd: "open", checked: false, sep: false, submenu: false, disabled: false},
             {name: "ファイルの場所を開く", shortcut: "", cmd: "open-location", checked: false, sep: false, submenu: false, disabled: !root.has-file},
             {name: "ターミナルで開く", shortcut: "", cmd: "open-terminal", checked: false, sep: false, submenu: false, disabled: !root.has-file},
             {name: "設定…", shortcut: "", cmd: "settings", checked: false, sep: false, submenu: false, disabled: false},
             {name: "終了", shortcut: "", cmd: "exit", checked: false, sep: false, submenu: false, disabled: false},
         ] :
         menu == 1 ? [
-            {name: playing ? "一時停止" : "再生", shortcut: "Space", cmd: "play", checked: false, sep: false, submenu: false, disabled: false},
-            {name: "停止", shortcut: "End", cmd: "stop", checked: false, sep: false, submenu: false, disabled: false},
-            {name: "先頭へ戻る", shortcut: "Home", cmd: "home", checked: false, sep: true, submenu: false, disabled: false},
-            {name: "指定時刻へ移動", shortcut: "Ctrl+G", cmd: "goto", checked: false, sep: false, submenu: false, disabled: !root.ready},
-            {name: "速度を上げる", shortcut: "D", cmd: "faster", checked: false, sep: true, submenu: false, disabled: false},
-            {name: "速度を下げる", shortcut: "A", cmd: "slower", checked: false, sep: false, submenu: false, disabled: false},
-            {name: "等速に戻す", shortcut: "S", cmd: "normal", checked: false, sep: false, submenu: false, disabled: false},
+            {name: playing ? "一時停止" : "再生", shortcut: root.shortcut-label("play", root.hotkey-labels), cmd: "play", checked: false, sep: false, submenu: false, disabled: false},
+            {name: "停止", shortcut: root.shortcut-label("stop", root.hotkey-labels), cmd: "stop", checked: false, sep: false, submenu: false, disabled: false},
+            {name: "先頭へ戻る", shortcut: root.shortcut-label("home", root.hotkey-labels), cmd: "home", checked: false, sep: true, submenu: false, disabled: false},
+            {name: "指定時刻へ移動", shortcut: root.shortcut-label("goto", root.hotkey-labels), cmd: "goto", checked: false, sep: false, submenu: false, disabled: !root.ready},
+            {name: "速度を上げる", shortcut: root.shortcut-label("faster", root.hotkey-labels), cmd: "faster", checked: false, sep: true, submenu: false, disabled: false},
+            {name: "速度を下げる", shortcut: root.shortcut-label("slower", root.hotkey-labels), cmd: "slower", checked: false, sep: false, submenu: false, disabled: false},
+            {name: "等速に戻す", shortcut: root.shortcut-label("normal", root.hotkey-labels), cmd: "normal", checked: false, sep: false, submenu: false, disabled: false},
             {name: "ループ設定", shortcut: "", cmd: "noop", checked: false, sep: true, submenu: true, disabled: false},
         ] :
         menu == 2 ? [
@@ -650,7 +639,7 @@ export component Player inherits Window {
             {name: "全画面表示", shortcut: "", cmd: "fullscreen", checked: root.is-fullscreen, sep: false, submenu: false, disabled: false},
         ] :
         menu == 3 ? [
-            {name: "ミュート切替", shortcut: "M", cmd: "mute", checked: root.muted, sep: false, submenu: false, disabled: false},
+            {name: "ミュート切替", shortcut: root.shortcut-label("mute", root.hotkey-labels), cmd: "mute", checked: root.muted, sep: false, submenu: false, disabled: false},
             {name: "出力機器", shortcut: "", cmd: "noop", checked: false, sep: true, submenu: true, disabled: false},
             {name: "バージョン情報", shortcut: "", cmd: "about", checked: false, sep: true, submenu: false, disabled: false},
         ] :
@@ -658,11 +647,11 @@ export component Player inherits Window {
 
     private property <[MenuEntry]> sub-items:
         sub-menu == 0 ? [
-            {name: "波形を表示", shortcut: "W", cmd: "waves", checked: root.waves, sep: false, submenu: false, disabled: false},
-            {name: "拡大", shortcut: "", cmd: "zoom-in", checked: false, sep: true, submenu: false, disabled: false},
-            {name: "縮小", shortcut: "", cmd: "zoom-out", checked: false, sep: false, submenu: false, disabled: false},
-            {name: "曲全体を表示", shortcut: "", cmd: "full", checked: false, sep: false, submenu: false, disabled: false},
-            {name: "指定範囲を表示", shortcut: "Ctrl+R", cmd: "range", checked: false, sep: false, submenu: false, disabled: !root.ready},
+            {name: "波形を表示", shortcut: root.shortcut-label("waves", root.hotkey-labels), cmd: "waves", checked: root.waves, sep: false, submenu: false, disabled: false},
+            {name: "拡大", shortcut: root.shortcut-label("zoom-in", root.hotkey-labels), cmd: "zoom-in", checked: false, sep: true, submenu: false, disabled: false},
+            {name: "縮小", shortcut: root.shortcut-label("zoom-out", root.hotkey-labels), cmd: "zoom-out", checked: false, sep: false, submenu: false, disabled: false},
+            {name: "曲全体を表示", shortcut: root.shortcut-label("full", root.hotkey-labels), cmd: "full", checked: false, sep: false, submenu: false, disabled: false},
+            {name: "指定範囲を表示", shortcut: root.shortcut-label("range", root.hotkey-labels), cmd: "range", checked: false, sep: false, submenu: false, disabled: !root.ready},
         ] :
         sub-menu == 1 ? [
             {name: "ライト", shortcut: "", cmd: "noop", checked: false, sep: false, submenu: false, disabled: false},
@@ -670,11 +659,11 @@ export component Player inherits Window {
             {name: "システム", shortcut: "", cmd: "noop", checked: false, sep: false, submenu: false, disabled: false},
         ] :
         sub-menu == 2 ? [
-            {name: "始点 A を設定", shortcut: "I", cmd: "loop-a", checked: false, sep: false, submenu: false, disabled: false},
-            {name: "終点 B を設定", shortcut: "O", cmd: "loop-b", checked: false, sep: false, submenu: false, disabled: false},
-            {name: "ループ切替", shortcut: "L", cmd: "loop", checked: false, sep: true, submenu: false, disabled: false},
+            {name: "始点 A を設定", shortcut: root.shortcut-label("loop-a", root.hotkey-labels), cmd: "loop-a", checked: false, sep: false, submenu: false, disabled: false},
+            {name: "終点 B を設定", shortcut: root.shortcut-label("loop-b", root.hotkey-labels), cmd: "loop-b", checked: false, sep: false, submenu: false, disabled: false},
+            {name: "ループ切替", shortcut: root.shortcut-label("loop", root.hotkey-labels), cmd: "loop", checked: false, sep: true, submenu: false, disabled: false},
             {name: "1曲ループ", shortcut: "", cmd: "loop-track", checked: root.looping, sep: false, submenu: false, disabled: false},
-            {name: "ループ解除", shortcut: "X", cmd: "loop-clear", checked: false, sep: false, submenu: false, disabled: false},
+            {name: "ループ解除", shortcut: root.shortcut-label("loop-clear", root.hotkey-labels), cmd: "loop-clear", checked: false, sep: false, submenu: false, disabled: false},
         ] :
         [];
 

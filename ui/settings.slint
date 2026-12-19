@@ -114,7 +114,35 @@ export component InputBox inherits Rectangle {
     }
 }
 
+export struct HotkeyRow { label: string, binding: string }
+
 export component SettingsWindow inherits Window {
+    in property <[HotkeyRow]> hotkeys;
+    callback capture-hotkey(int, string, int, int) -> bool;
+    callback reset-hotkey(int);
+    callback clear-hotkey(int);
+
+    private property <int> capturing-hotkey: -1;
+    private property <bool> unsupported-key;
+
+    public function cancel-hotkey-capture() {
+        root.capturing-hotkey = -1;
+        root.unsupported-key = false;
+    }
+
+    function record-hotkey(text: string, wheel: int, modifiers: KeyboardModifiers) {
+        let mask = (modifiers.control ? 1 : 0) + (modifiers.shift ? 2 : 0)
+            + (modifiers.alt ? 4 : 0) + (modifiers.meta ? 8 : 0);
+        if (root.capture-hotkey(root.capturing-hotkey, text, wheel, mask)) {
+            root.cancel-hotkey-capture();
+        } else {
+            root.unsupported-key = true;
+        }
+    }
+
+    changed category => { root.cancel-hotkey-capture(); }
+    changed hotkeys => { root.cancel-hotkey-capture(); }
+
     title: "設定 - Rusty Potato Player";
     icon: @image-url("../assets/icons/potato.png");
     preferred-width: 680px;
@@ -180,10 +208,20 @@ export component SettingsWindow inherits Window {
     keys := FocusScope {
         key-pressed(e) => {
             if (e.text == Key.Escape) {
-                if (root.device-popup) {
+                if (e.repeat) { return accept; }
+                if (root.capturing-hotkey >= 0) {
+                    root.cancel-hotkey-capture();
+                } else if (root.device-popup) {
                     root.device-popup = false;
                 } else {
                     root.cancel();
+                }
+                return accept;
+            }
+            if (root.capturing-hotkey >= 0) {
+                if (!e.repeat && e.text != Key.Control && e.text != Key.Shift
+                    && e.text != Key.Alt && e.text != Key.Meta && e.text != Key.AltGr) {
+                    root.record-hotkey(e.text, 0, e.modifiers);
                 }
                 return accept;
             }
@@ -219,7 +257,7 @@ export component SettingsWindow inherits Window {
     Rectangle {
         x: 1px; y: 29px; width: 152px; height: parent.height - 30px;
         background: #242424;
-        for name[i] in ["一般", "音声・再生", "波形", "詳細・ログ"]: Rectangle {
+        for name[i] in ["一般", "音声・再生", "波形", "詳細・ログ", "ホットキー"]: Rectangle {
             x: 10px; y: 12px + i * 32px; width: parent.width - 20px; height: 28px;
             border-radius: 2px;
             border-width: root.category == i ? 1px : 0px;
@@ -248,6 +286,83 @@ export component SettingsWindow inherits Window {
         x: 154px; y: 29px; width: parent.width - 155px; height: parent.height - 82px;
         background: transparent;
         clip: true;
+
+        if root.category == 4: Rectangle {
+            x: 20px; y: 10px; width: parent.width - 40px; height: parent.height - 16px;
+            HintText {
+                x: 0px; y: 1px; width: parent.width - 94px;
+                text: "欄をクリックして、キーを押すか欄の上でホイールを回します。";
+            }
+            HintText {
+                x: 0px; y: 29px;
+                text: root.unsupported-key ? "このキーは登録できません。Esc で登録を中止。"
+                    : root.capturing-hotkey >= 0 ? "Esc で登録を中止" : "ホイールの割り当ては波形上で有効です。";
+                color: root.unsupported-key ? #ffbf82 : #9e9e9e;
+            }
+            SmallResetButton {
+                x: parent.width - self.width; y: 0px; width: 84px;
+                caption: "一括初期化";
+                hit => { root.reset-section("hotkeys"); }
+            }
+            Flickable {
+                x: 0px; y: 46px; width: parent.width; height: parent.height - self.y;
+                content-height: root.hotkeys.length * 34px;
+                content-width: self.width;
+                for row[i] in root.hotkeys: Rectangle {
+                    x: 0px; y: i * 34px; width: parent.width; height: 34px;
+                    row-label := FormLabel {
+                        x: 0px; width: min(164px, parent.width * 0.34); height: 28px; text: row.label;
+                    }
+                    binding-box := Rectangle {
+                        x: row-label.width + 2px; y: 0px;
+                        width: min(160px, parent.width - self.x - 136px); height: 28px;
+                        border-radius: 3px; border-width: 1px;
+                        border-color: root.capturing-hotkey == i ? #78b4ff : #555555;
+                        background: capture-area.has-hover || root.capturing-hotkey == i ? #383838 : #2f2f2f;
+                        accessible-role: button;
+                        accessible-label: row.label;
+                        accessible-description: binding-label.text;
+                        binding-label := Text {
+                            x: 8px; width: parent.width - 16px;
+                            text: root.capturing-hotkey == i ? "入力待ち… (Escでキャンセル)" : row.binding == "" ? "未割り当て" : row.binding;
+                            color: root.capturing-hotkey == i ? #acd3ff : row.binding == "" ? #a0a0a0 : #ececec;
+                            font-size: 12px; vertical-alignment: center; overflow: elide;
+                        }
+                        capture-area := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                root.capturing-hotkey = i;
+                                root.unsupported-key = false;
+                                keys.focus();
+                            }
+                            scroll-event(e) => {
+                                if (root.capturing-hotkey == i && e.delta-y != 0px) {
+                                    root.record-hotkey("", e.delta-y > 0px ? 1 : -1, e.modifiers);
+                                    return accept;
+                                }
+                                return reject;
+                            }
+                        }
+                    }
+                    reset-binding := SmallResetButton {
+                        x: binding-box.x + binding-box.width + 8px; y: 0px; height: 28px;
+                        hit => {
+                            root.cancel-hotkey-capture();
+                            root.reset-hotkey(i);
+                        }
+                    }
+                    ActionButton {
+                        x: reset-binding.x + reset-binding.width + 8px; y: 0px; width: 60px;
+                        caption: "クリア";
+                        active: row.binding != "";
+                        hit => {
+                            root.cancel-hotkey-capture();
+                            root.clear-hotkey(i);
+                        }
+                    }
+                }
+            }
+        }
 
         // Category 0: General
         if root.category == 0: Rectangle {

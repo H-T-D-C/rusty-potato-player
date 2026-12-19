@@ -3,6 +3,7 @@
 mod app;
 mod audio;
 mod dialog;
+mod hotkeys;
 mod logger;
 mod playback;
 mod settings;

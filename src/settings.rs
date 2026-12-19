@@ -1,3 +1,4 @@
+use crate::hotkeys::{ACTIONS, Hotkeys};
 use crate::waveform::cache::{DEFAULT_LIMIT_BYTES, DEFAULT_THRESHOLD_MS};
 use std::{
     fs, io,
@@ -39,6 +40,7 @@ pub struct Settings {
     pub cache_limit_bytes: u64,
     // [logging]
     pub logging: bool,
+    pub hotkeys: Hotkeys,
 }
 
 impl Default for Settings {
@@ -69,6 +71,7 @@ impl Default for Settings {
             cache_threshold_ms: DEFAULT_THRESHOLD_MS,
             cache_limit_bytes: DEFAULT_LIMIT_BYTES,
             logging: false,
+            hotkeys: Hotkeys::default(),
         }
     }
 }
@@ -191,6 +194,23 @@ fn read_seconds_ms(
             _ => invalid.push(full_name),
         }
     }
+}
+
+fn read_hotkeys(doc: &DocumentMut) -> Option<Hotkeys> {
+    let defaults = Hotkeys::default();
+    let Some(section) = doc.get("hotkeys") else {
+        return Some(defaults);
+    };
+    let table = section.as_table_like()?;
+    let values = ACTIONS
+        .iter()
+        .zip(defaults.values())
+        .map(|(action, default)| match table.get(action.id) {
+            Some(value) => value.as_str().map(str::to_owned),
+            None => Some(default.clone()),
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Hotkeys::parse(values).ok()
 }
 
 pub fn parse(text: &str) -> LoadOutcome {
@@ -436,6 +456,11 @@ pub fn parse(text: &str) -> LoadOutcome {
         &mut invalid,
     );
 
+    if let Some(hotkeys) = read_hotkeys(&doc) {
+        settings.hotkeys = hotkeys;
+    } else {
+        invalid.push("hotkeys");
+    }
     let notice = if invalid.is_empty() {
         None
     } else {
@@ -769,6 +794,19 @@ fn apply_diff(doc: &mut DocumentMut, initial: &Settings, current: &Settings) -> 
         |&v| Value::from(v),
         &mut changed,
     )?;
+    if current.hotkeys != initial.hotkeys {
+        let valid_on_disk = read_hotkeys(doc).is_some();
+        for ((action, before), after) in ACTIONS
+            .iter()
+            .zip(initial.hotkeys.values())
+            .zip(current.hotkeys.values())
+        {
+            if before != after || !valid_on_disk {
+                set_value(doc, "hotkeys", action.id, Value::from(after.as_str()))?;
+                changed = true;
+            }
+        }
+    }
     Ok(changed)
 }
 
@@ -1098,12 +1136,32 @@ cache_limit_bytes = -1
             cache_threshold_ms: 2500,
             cache_limit_bytes: 10 * 1024 * 1024,
             logging: false,
+            hotkeys: parse("[hotkeys]\nplay = \"Shift+Space\"\nmute = \"\"")
+                .settings
+                .hotkeys,
         };
         assert!(save_changes_to(&path, &initial, &next).unwrap());
         let reloaded = load_from(&path);
         assert!(reloaded.notice.is_none());
         assert_eq!(reloaded.settings, next);
         let _ = fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn hotkey_conflicts_use_defaults_and_valid_edits_repair_the_table() {
+        let mut doc: DocumentMut = "[hotkeys]\nplay = \"M\" # custom\nunknown = \"value\"\n"
+            .parse()
+            .unwrap();
+        let loaded = parse(&doc.to_string());
+        assert!(loaded.notice.unwrap().contains("hotkeys"));
+        let initial = loaded.settings;
+        assert_eq!(initial.hotkeys, Hotkeys::default());
+        let mut current = initial.clone();
+        current.hotkeys = parse("[hotkeys]\nstop = \"F5\"").settings.hotkeys;
+        assert!(apply_diff(&mut doc, &initial, &current).unwrap());
+        assert_eq!(read_hotkeys(&doc), Some(current.hotkeys));
+        assert!(doc.to_string().contains("play = \"Space\" # custom"));
+        assert!(doc.to_string().contains("unknown = \"value\""));
     }
 
     #[test]
