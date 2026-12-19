@@ -1,6 +1,7 @@
 /target
 /data
 /dist
+/docs/tweaks.md
 docs/reference/rubato-compare/target
 *.log
 *.tmp
