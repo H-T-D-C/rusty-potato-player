@@ -1,12 +1,12 @@
 component FormLabel inherits Text {
-    color: #b5b5b5;
-    font-size: 12px;
+    color: #ffffff;
+    font-size: 13px;
     vertical-alignment: center;
     overflow: elide;
 }
 
 component UnitLabel inherits Text {
-    color: #b5b5b5;
+    color: #ffffff;
     font-size: 12px;
     vertical-alignment: center;
     overflow: elide;
@@ -14,7 +14,7 @@ component UnitLabel inherits Text {
 
 component HintText inherits Text {
     color: #9e9e9e;
-    font-size: 11px;
+    font-size: 12px;
     wrap: word-wrap;
 }
 
@@ -43,7 +43,7 @@ component ActionButton inherits Rectangle {
         horizontal-alignment: center;
         vertical-alignment: center;
         font-size: root.danger ? 15px : 12px;
-        color: !root.active ? #777777 : root.primary ? #ffffff : #e2e2e2;
+        color: root.active ? #ffffff : #777777;
     }
     area := TouchArea { enabled: root.active; clicked => { root.hit(); } }
 }
@@ -54,6 +54,44 @@ component SmallResetButton inherits ActionButton {
     caption: "初期化";
 }
 
+export component CheckMark inherits Path {
+    width: 11px; height: 9px;
+    viewbox-width: 11; viewbox-height: 9;
+    stroke: #76ee76;
+    stroke-width: 1.9px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    MoveTo { x: 1.2; y: 4.8; }
+    LineTo { x: 4.3; y: 7.8; }
+    LineTo { x: 9.8; y: 1.4; }
+}
+
+export component CaptionHighlight inherits Rectangle {
+    in property <bool> hovered;
+    in property <bool> pressed;
+    in property <color> hover-color: #3c3c3c;
+    in property <color> press-color: #46643c;
+    private property <bool> engaged: root.hovered || root.pressed;
+    private property <duration> fade-start;
+    private property <duration> fade-duration: 500ms;
+    background: pressed ? press-color : hover-color;
+    opacity: root.engaged ? 1 : fade.running
+        ? clamp(1 - (animation-tick() - root.fade-start) / root.fade-duration, 0, 1) : 0;
+    changed engaged => {
+        if (root.engaged) {
+            fade.running = false;
+        } else {
+            root.fade-start = animation-tick();
+            fade.running = true;
+        }
+    }
+    fade := Timer {
+        running: false;
+        interval: root.fade-duration;
+        triggered => { self.running = false; }
+    }
+}
+
 component CheckItem inherits Rectangle {
     in-out property <bool> checked;
     in property <string> caption;
@@ -61,26 +99,21 @@ component CheckItem inherits Rectangle {
     height: 24px;
     background: transparent;
     Rectangle {
-        x: 0px; y: 4px; width: 16px; height: 16px;
+        x: 0px; y: 5px; width: 14px; height: 14px;
         border-radius: 2px;
         border-width: 1px;
-        background: root.checked ? #f0f0f0 : #2b2b2b;
-        border-color: root.checked ? #f0f0f0 : #b8b8b8;
-        Text {
-            visible: root.checked;
-            text: "✓";
-            color: #1e1e1e;
-            font-size: 12px;
-            font-weight: 700;
-            horizontal-alignment: center;
-            vertical-alignment: center;
+        background: root.checked ? #c7c7c7 : #2b2b2b;
+        border-color: #b8b8b8;
+        if root.checked: CheckMark {
+            x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2;
+            stroke: #225628;
         }
     }
     Text {
-        x: 24px; y: 0px; width: parent.width - 24px; height: parent.height;
+        x: 22px; y: 0px; width: parent.width - 22px; height: parent.height;
         text: root.caption;
-        color: #e2e2e2;
-        font-size: 12px;
+        color: #ffffff;
+        font-size: 13px;
         vertical-alignment: center;
         overflow: elide;
     }
@@ -94,6 +127,8 @@ component CheckItem inherits Rectangle {
 
 export component InputBox inherits Rectangle {
     forward-focus: input;
+    in property <length> text-size: 12px;
+    in property <color> text-color: #ececec;
     callback accepted();
     in-out property <string> text;
     callback changed();
@@ -105,13 +140,18 @@ export component InputBox inherits Rectangle {
     input := TextInput {
         x: 8px; y: 0px; width: parent.width - 16px; height: parent.height;
         text <=> root.text;
-        color: #ececec;
-        font-size: 12px;
+        color: root.text-color;
+        font-size: root.text-size;
         vertical-alignment: center;
         single-line: true;
         accepted => { root.accepted(); }
         edited => { root.changed(); }
     }
+}
+
+component SettingsInputBox inherits InputBox {
+    text-size: 13px;
+    text-color: #ffffff;
 }
 
 export struct HotkeyRow { label: string, binding: string }
@@ -160,6 +200,9 @@ export component SettingsWindow inherits Window {
     in-out property <bool> restore-volume: true;
     in-out property <bool> restore-speed: true;
     in-out property <bool> restore-loop-track: true;
+    in-out property <bool> remember-recent: true;
+    in-out property <string> recent-limit-text: "50";
+    in property <string> recent-status;
     in-out property <string> default-volume-text: "80";
 
     // Category 1: Audio & Playback
@@ -195,6 +238,7 @@ export component SettingsWindow inherits Window {
     callback edited();
     callback refresh-devices();
     callback clear-cache();
+    callback clear-recent();
     callback reset-section(string);
     callback open-data-dir();
     callback open-settings-file();
@@ -237,19 +281,31 @@ export component SettingsWindow inherits Window {
         Text {
             x: 32px; y: 0px; height: parent.height;
             text: "設定";
-            color: #e2e2e2;
-            font-size: 12px;
+            color: #ffffff;
+            font-size: 13px;
             vertical-alignment: center;
         }
         TouchArea {
             x: 0px; y: 0px; width: parent.width - 36px; height: parent.height;
             moved => { if (self.pressed) { root.drag-move(); } }
         }
-        ActionButton {
+        Rectangle {
             x: parent.width - 34px; y: 0px; width: 34px; height: 28px;
-            caption: "×";
-            danger: true;
-            hit => { root.cancel(); }
+            CaptionHighlight {
+                hovered: settings-close.has-hover; pressed: settings-close.pressed;
+                hover-color: #c42b1c; press-color: #9a2a2a;
+            }
+            Path {
+                x: 12px; y: 9px; width: 10px; height: 10px;
+                viewbox-width: 10; viewbox-height: 10;
+                stroke: #fff; stroke-width: 1.2px;
+                MoveTo { x: 0.5; y: 0.5; } LineTo { x: 9.5; y: 9.5; }
+                MoveTo { x: 9.5; y: 0.5; } LineTo { x: 0.5; y: 9.5; }
+            }
+            settings-close := TouchArea {
+                accessible-role: button; accessible-label: "閉じる";
+                clicked => { root.cancel(); }
+            }
         }
     }
 
@@ -266,8 +322,8 @@ export component SettingsWindow inherits Window {
             Text {
                 x: 10px; width: parent.width - 16px; height: parent.height;
                 text: name;
-                color: root.category == i ? #ffffff : #d0d0d0;
-                font-size: 12px;
+                color: #ffffff;
+                font-size: 13px;
                 vertical-alignment: center;
                 overflow: elide;
             }
@@ -311,7 +367,7 @@ export component SettingsWindow inherits Window {
                 for row[i] in root.hotkeys: Rectangle {
                     x: 0px; y: i * 34px; width: parent.width; height: 34px;
                     row-label := FormLabel {
-                        x: 0px; width: min(164px, parent.width * 0.34); height: 28px; text: row.label;
+                        x: 0px; width: min(172px, parent.width * 0.39); height: 28px; text: row.label;
                     }
                     binding-box := Rectangle {
                         x: row-label.width + 2px; y: 0px;
@@ -325,8 +381,9 @@ export component SettingsWindow inherits Window {
                         binding-label := Text {
                             x: 8px; width: parent.width - 16px;
                             text: root.capturing-hotkey == i ? "入力待ち… (Escでキャンセル)" : row.binding == "" ? "未割り当て" : row.binding;
-                            color: root.capturing-hotkey == i ? #acd3ff : row.binding == "" ? #a0a0a0 : #ececec;
-                            font-size: 12px; vertical-alignment: center; overflow: elide;
+                            color: root.capturing-hotkey == i ? #acd3ff : #ffffff;
+                            font-size: root.capturing-hotkey == i ? 12px : 13px;
+                            vertical-alignment: center; overflow: elide;
                         }
                         capture-area := TouchArea {
                             mouse-cursor: pointer;
@@ -369,10 +426,10 @@ export component SettingsWindow inherits Window {
             x: 20px; y: 14px; width: parent.width - 40px; height: parent.height - 20px;
             Text {
                 x: 0px; y: 0px; text: "一般設定";
-                color: #f0f0f0; font-size: 14px; font-weight: 600;
+                color: #ffffff; font-size: 15px; font-weight: 600;
             }
             HintText {
-                x: 74px; y: 3px; width: parent.width - 144px;
+                x: 82px; y: 3px; width: parent.width - 152px;
                 text: "起動時の復元と既定値を設定します。";
             }
             SmallResetButton {
@@ -401,7 +458,7 @@ export component SettingsWindow inherits Window {
             }
 
             FormLabel { x: 0px; y: 140px; width: 120px; height: 28px; text: "既定の音量"; }
-            InputBox {
+            SettingsInputBox {
                 x: 124px; y: 140px; width: 76px;
                 text <=> root.default-volume-text;
                 changed => { root.edited(); }
@@ -411,37 +468,59 @@ export component SettingsWindow inherits Window {
                 x: 124px; y: 174px; width: parent.width - 124px;
                 text: "「前回の音量を復元」がオフのとき、起動時にこの音量で開始します。範囲ループ（A–B）は曲を開くたびに解除され、設定には保存されません。";
             }
+            FormLabel { x: 0px; y: 228px; width: 120px; height: 24px; text: "履歴"; }
+            CheckItem {
+                x: 124px; y: 228px; width: parent.width - 124px;
+                checked <=> root.remember-recent;
+                caption: "最近再生した曲を記録する";
+                toggled => { root.edited(); }
+            }
+            FormLabel { x: 0px; y: 258px; width: 120px; height: 28px; text: "履歴の保存件数"; }
+            SettingsInputBox {
+                x: 124px; y: 258px; width: 62px;
+                text <=> root.recent-limit-text;
+                changed => { root.edited(); }
+            }
+            UnitLabel { x: 193px; y: 258px; width: 54px; height: 28px; text: "件"; }
+            ActionButton {
+                x: 222px; y: 258px; width: 114px; caption: "履歴を全て削除";
+                hit => { root.clear-recent(); }
+            }
+            HintText {
+                x: 124px; y: 294px; width: parent.width - 124px;
+                text: root.recent-status;
+            }
         }
 
         // Category 1: Audio & Playback
         if root.category == 1: Flickable {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
-            content-height: 360px;
+            content-height: 384px;
             Rectangle {
-                x: 20px; y: 14px; width: parent.width - 40px; height: 340px;
+                x: 20px; y: 14px; width: parent.width - 40px; height: 364px;
                 Text {
                     x: 0px; y: 0px; text: "音声・再生";
-                    color: #f0f0f0; font-size: 14px; font-weight: 600;
+                    color: #ffffff; font-size: 15px; font-weight: 600;
                 }
                 HintText {
-                    x: 88px; y: 3px; width: parent.width - 88px;
+                    x: 96px; y: 3px; width: parent.width - 96px;
                     text: "出力機器と再生操作の刻み幅を設定します。";
                 }
 
-                FormLabel { x: 0px; y: 36px; width: 132px; height: 28px; text: "出力機器"; }
+                FormLabel { x: 0px; y: 36px; width: 146px; height: 28px; text: "出力機器"; }
                 Rectangle {
-                    x: 136px; y: 36px; width: parent.width - 200px; height: 28px;
+                    x: 150px; y: 36px; width: parent.width - 214px; height: 28px;
                     background: #2f2f2f; border-radius: 3px; border-width: 1px;
                     border-color: root.device-popup ? #78b4ff : #555555;
                     Text {
                         x: 8px; width: parent.width - 26px; height: parent.height;
                         text: root.device-index >= 0 && root.device-index < root.device-labels.length
                             ? root.device-labels[root.device-index] : "Windows の既定";
-                        color: #ececec; font-size: 12px; vertical-alignment: center; overflow: elide;
+                    color: #ffffff; font-size: 13px; vertical-alignment: center; overflow: elide;
                     }
                     Text {
                         x: parent.width - 18px; width: 14px; height: parent.height;
-                        text: "▾"; color: #b5b5b5; font-size: 11px;
+                        text: "▾"; color: #ffffff; font-size: 11px;
                         horizontal-alignment: center; vertical-alignment: center;
                     }
                     TouchArea {
@@ -457,81 +536,81 @@ export component SettingsWindow inherits Window {
                     hit => { root.refresh-devices(); }
                 }
                 HintText {
-                    x: 136px; y: 70px; width: parent.width - 136px;
+                    x: 150px; y: 70px; width: parent.width - 150px;
                     text: "指定機器が切断された場合は自動で Windows の既定出力に切り替わり、スピーカーから音が出る場合があります。再接続時は自動で戻ります。";
                 }
 
-                Rectangle { x: 0px; y: 114px; width: parent.width; height: 1px; background: #363636; }
+                Rectangle { x: 0px; y: 138px; width: parent.width; height: 1px; background: #363636; }
                 Text {
-                    x: 0px; y: 126px; text: "操作の刻み幅";
-                    color: #e6e6e6; font-size: 12px; font-weight: 600;
+                    x: 0px; y: 150px; text: "操作の刻み幅";
+                    color: #ffffff; font-size: 13px; font-weight: 600;
                 }
                 SmallResetButton {
-                    x: parent.width - 60px; y: 122px;
+                    x: parent.width - 60px; y: 146px;
                     hit => { root.reset-section("playback"); }
                 }
 
-                FormLabel { x: 0px; y: 156px; width: 132px; height: 28px; text: "スキップ秒数"; }
-                InputBox {
-                    x: 136px; y: 156px; width: 76px;
+                FormLabel { x: 0px; y: 180px; width: 146px; height: 28px; text: "スキップ秒数"; }
+                SettingsInputBox {
+                    x: 150px; y: 180px; width: 76px;
                     text <=> root.skip-seconds-text;
                     changed => { root.edited(); }
                 }
-                UnitLabel { x: 218px; y: 156px; width: 160px; height: 28px; text: "秒（← / →）"; }
+                UnitLabel { x: 232px; y: 180px; width: 160px; height: 28px; text: "秒（← / →）"; }
 
-                FormLabel { x: 0px; y: 192px; width: 132px; height: 28px; text: "微小移動"; }
-                InputBox {
-                    x: 136px; y: 192px; width: 76px;
+                FormLabel { x: 0px; y: 216px; width: 146px; height: 28px; text: "微小移動"; }
+                SettingsInputBox {
+                    x: 150px; y: 216px; width: 76px;
                     text <=> root.nudge-seconds-text;
                     changed => { root.edited(); }
                 }
-                UnitLabel { x: 218px; y: 192px; width: 160px; height: 28px; text: "秒（, / .）"; }
+                UnitLabel { x: 232px; y: 216px; width: 160px; height: 28px; text: "秒（, / .）"; }
 
-                FormLabel { x: 0px; y: 228px; width: 132px; height: 28px; text: "音量変更（キー）"; }
-                InputBox {
-                    x: 136px; y: 228px; width: 76px;
+                FormLabel { x: 0px; y: 252px; width: 146px; height: 28px; text: "音量変更（キー）"; }
+                SettingsInputBox {
+                    x: 150px; y: 252px; width: 76px;
                     text <=> root.volume-step-key-text;
                     changed => { root.edited(); }
                 }
-                UnitLabel { x: 218px; y: 228px; width: 160px; height: 28px; text: "%（↑ / ↓）"; }
+                UnitLabel { x: 232px; y: 252px; width: 160px; height: 28px; text: "%（↑ / ↓）"; }
 
-                FormLabel { x: 0px; y: 264px; width: 132px; height: 28px; text: "音量変更（ホイール）"; }
-                InputBox {
-                    x: 136px; y: 264px; width: 76px;
+                FormLabel { x: 0px; y: 288px; width: 146px; height: 28px; text: "音量変更（ホイール）"; }
+                SettingsInputBox {
+                    x: 150px; y: 288px; width: 76px;
                     text <=> root.volume-step-wheel-text;
                     changed => { root.edited(); }
                 }
-                UnitLabel { x: 218px; y: 264px; width: 160px; height: 28px; text: "%"; }
+                UnitLabel { x: 232px; y: 288px; width: 160px; height: 28px; text: "%"; }
 
-                FormLabel { x: 0px; y: 300px; width: 132px; height: 28px; text: "速度変更"; }
-                InputBox {
-                    x: 136px; y: 300px; width: 76px;
+                FormLabel { x: 0px; y: 324px; width: 146px; height: 28px; text: "速度変更"; }
+                SettingsInputBox {
+                    x: 150px; y: 324px; width: 76px;
                     text <=> root.speed-step-text;
                     changed => { root.edited(); }
                 }
-                UnitLabel { x: 218px; y: 300px; width: 160px; height: 28px; text: "%（A / D）"; }
+                UnitLabel { x: 232px; y: 324px; width: 160px; height: 28px; text: "%（A / D）"; }
             }
         }
 
         // Category 2: Waveform, Minimap & Cache
         if root.category == 2: Flickable {
             x: 0px; y: 0px; width: parent.width; height: parent.height;
-            content-height: 552px;
+            content-height: 579px;
             Rectangle {
-                x: 20px; y: 14px; width: parent.width - 40px; height: 530px;
+                x: 20px; y: 14px; width: parent.width - 40px; height: 557px;
                 Text {
                     x: 0px; y: 0px; text: "波形設定";
-                    color: #f0f0f0; font-size: 14px; font-weight: 600;
+                    color: #ffffff; font-size: 15px; font-weight: 600;
                 }
                 HintText {
-                    x: 74px; y: 3px; width: parent.width - 74px;
+                    x: 82px; y: 3px; width: parent.width - 82px;
                     text: "波形表示、ミニマップ、選択的キャッシュを設定します。";
                 }
 
                 // Section: Waveform
                 Text {
                     x: 0px; y: 36px; text: "波形";
-                    color: #e6e6e6; font-size: 12px; font-weight: 600;
+                    color: #ffffff; font-size: 13px; font-weight: 600;
                 }
                 SmallResetButton {
                     x: parent.width - 60px; y: 32px;
@@ -544,7 +623,7 @@ export component SettingsWindow inherits Window {
                     toggled => { root.edited(); }
                 }
                 FormLabel { x: 0px; y: 96px; width: 136px; height: 28px; text: "最小表示幅"; }
-                InputBox {
+                SettingsInputBox {
                     x: 140px; y: 96px; width: 76px;
                     text <=> root.min-view-text;
                     changed => { root.edited(); }
@@ -552,7 +631,7 @@ export component SettingsWindow inherits Window {
                 UnitLabel { x: 222px; y: 96px; width: 140px; height: 28px; text: "秒（0.05〜60）"; }
 
                 FormLabel { x: 0px; y: 132px; width: 136px; height: 28px; text: "ズーム倍率"; }
-                InputBox {
+                SettingsInputBox {
                     x: 140px; y: 132px; width: 76px;
                     text <=> root.zoom-factor-text;
                     changed => { root.edited(); }
@@ -560,7 +639,7 @@ export component SettingsWindow inherits Window {
                 UnitLabel { x: 222px; y: 132px; width: 140px; height: 28px; text: "倍（1.1〜10）"; }
 
                 FormLabel { x: 0px; y: 168px; width: 136px; height: 28px; text: "スクロール幅"; }
-                InputBox {
+                SettingsInputBox {
                     x: 140px; y: 168px; width: 76px;
                     text <=> root.scroll-seconds-text;
                     changed => { root.edited(); }
@@ -571,7 +650,7 @@ export component SettingsWindow inherits Window {
                 Rectangle { x: 0px; y: 208px; width: parent.width; height: 1px; background: #363636; }
                 Text {
                     x: 0px; y: 220px; text: "ミニマップ";
-                    color: #e6e6e6; font-size: 12px; font-weight: 600;
+                    color: #ffffff; font-size: 13px; font-weight: 600;
                 }
                 SmallResetButton {
                     x: parent.width - 60px; y: 216px;
@@ -584,7 +663,7 @@ export component SettingsWindow inherits Window {
                     toggled => { root.edited(); }
                 }
                 FormLabel { x: 0px; y: 280px; width: 136px; height: 28px; text: "ミニマップ高さ"; }
-                InputBox {
+                SettingsInputBox {
                     x: 140px; y: 280px; width: 76px;
                     text <=> root.minimap-height-text;
                     changed => { root.edited(); }
@@ -595,7 +674,7 @@ export component SettingsWindow inherits Window {
                 Rectangle { x: 0px; y: 320px; width: parent.width; height: 1px; background: #363636; }
                 Text {
                     x: 0px; y: 332px; text: "波形キャッシュ（.wfp）";
-                    color: #e6e6e6; font-size: 12px; font-weight: 600;
+                    color: #ffffff; font-size: 13px; font-weight: 600;
                 }
                 SmallResetButton {
                     x: parent.width - 60px; y: 328px;
@@ -608,15 +687,17 @@ export component SettingsWindow inherits Window {
                     toggled => { root.edited(); }
                 }
                 FormLabel { x: 0px; y: 392px; width: 136px; height: 28px; text: "保存する生成時間"; }
-                InputBox {
+                SettingsInputBox {
                     x: 140px; y: 392px; width: 76px;
                     text <=> root.cache-threshold-text;
                     changed => { root.edited(); }
                 }
-                UnitLabel { x: 222px; y: 392px; width: parent.width - 222px; height: 28px; text: "秒以上かかった曲のみ保存"; }
+                HintText { x: 222px; y: 392px; width: parent.width - 222px; height: 28px;
+                    vertical-alignment: center; color: #b5b5b5; font-size: 13px;
+                    text: "秒以上かかった曲のみ保存"; }
 
                 FormLabel { x: 0px; y: 428px; width: 136px; height: 28px; text: "キャッシュ容量上限"; }
-                InputBox {
+                SettingsInputBox {
                     x: 140px; y: 428px; width: 76px;
                     text <=> root.cache-limit-text;
                     changed => { root.edited(); }
@@ -628,8 +709,8 @@ export component SettingsWindow inherits Window {
                     border-color: root.cache-limit-unit == u ? #5aa862 : #555555;
                     Text {
                         text: unit;
-                        color: root.cache-limit-unit == u ? #ffffff : #d0d0d0;
-                        font-size: 11px;
+                        color: #ffffff;
+                        font-size: 12px;
                         horizontal-alignment: center; vertical-alignment: center;
                     }
                     uarea := TouchArea {
@@ -649,11 +730,12 @@ export component SettingsWindow inherits Window {
                     hit => { root.clear-cache(); }
                 }
                 UnitLabel {
-                    x: 300px; y: 468px; width: parent.width - 300px; height: 28px;
+                    x: 140px; y: 499px; width: parent.width - 140px; height: 20px;
+                    color: #b5b5b5;
                     text: root.cache-usage-text;
                 }
                 HintText {
-                    x: 140px; y: 500px; width: parent.width - 140px;
+                    x: 140px; y: 527px; width: parent.width - 140px;
                     color: root.cache-clear-status != "" ? #8fd196 : #9e9e9e;
                     text: root.cache-clear-status != ""
                         ? root.cache-clear-status
@@ -667,10 +749,10 @@ export component SettingsWindow inherits Window {
             x: 20px; y: 14px; width: parent.width - 40px; height: parent.height - 20px;
             Text {
                 x: 0px; y: 0px; text: "詳細・ログ";
-                color: #f0f0f0; font-size: 14px; font-weight: 600;
+                color: #ffffff; font-size: 15px; font-weight: 600;
             }
             HintText {
-                x: 88px; y: 3px; width: parent.width - 88px;
+                x: 96px; y: 3px; width: parent.width - 96px;
                 text: "デバッグログとポータブルデータの保存先を管理します。";
             }
 
@@ -692,7 +774,7 @@ export component SettingsWindow inherits Window {
             Rectangle { x: 0px; y: 136px; width: parent.width; height: 1px; background: #363636; }
             Text {
                 x: 0px; y: 148px; text: "ポータブルデータ";
-                color: #e6e6e6; font-size: 12px; font-weight: 600;
+                color: #ffffff; font-size: 13px; font-weight: 600;
             }
             ActionButton {
                 x: 0px; y: 178px; width: 152px;
@@ -724,7 +806,7 @@ export component SettingsWindow inherits Window {
             x: 16px; y: 4px; width: parent.width - 32px; height: 14px;
             text: root.error-text != "" ? root.error-text : root.dirty ? "未適用の変更があります" : "";
             color: root.error-text != "" ? #ffbf82 : #8fd196;
-            font-size: 11px;
+            font-size: 12px;
             vertical-alignment: center;
             overflow: elide;
         }
@@ -772,7 +854,7 @@ export component SettingsWindow inherits Window {
                     Text {
                         x: 8px; width: parent.width - 16px; height: parent.height;
                         text: label;
-                        color: #ececec; font-size: 12px;
+                        color: #ffffff; font-size: 13px;
                         vertical-alignment: center; overflow: elide;
                     }
                     darea := TouchArea {

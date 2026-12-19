@@ -5,6 +5,7 @@ use crate::{
     hotkeys::{ACTIONS, Hotkeys, capture_binding},
     logger::Logger,
     playback::{LoopRange, Repeat, Transport, position_fraction, position_frame, step_frame, time},
+    recent::{MAX_LIMIT, Recent},
     settings::{self, Settings},
     waveform::{self, Images, View, cache::CacheConfig},
 };
@@ -168,6 +169,7 @@ struct App {
     device_entries: Vec<DeviceEntry>,
     device_watcher: Option<audio::DeviceWatcher>,
     prefs: Settings,
+    recent: Option<Recent>,
     cache_epoch: Arc<AtomicU64>,
     expanded_height: Option<f64>,
     always_on_top: bool,
@@ -198,6 +200,72 @@ fn volume(ui: &Player) -> u32 {
 }
 
 impl App {
+    fn recent(&mut self) -> std::io::Result<&mut Recent> {
+        if self.recent.is_none() {
+            self.recent = Some(Recent::load()?);
+        }
+        Ok(self.recent.as_mut().unwrap())
+    }
+
+    fn refresh_recent(&mut self, ui: &Player) {
+        let limit = self.prefs.recent_limit as usize;
+        let rows: Vec<crate::RecentEntry> = match self.recent() {
+            Ok(history) => {
+                ui.set_recent_message("".into());
+                history
+                    .paths()
+                    .iter()
+                    .take(limit)
+                    .map(|path| crate::RecentEntry {
+                        name: path
+                            .file_name()
+                            .unwrap_or_default()
+                            .to_string_lossy()
+                            .as_ref()
+                            .into(),
+                        path: path.to_string_lossy().as_ref().into(),
+                    })
+                    .collect()
+            }
+            Err(_) => {
+                ui.set_recent_message("履歴を読み込めませんでした".into());
+                Vec::new()
+            }
+        };
+        ui.set_recent_entries(ModelRc::new(VecModel::from(rows)));
+    }
+
+    fn open_recent(&mut self, ui: &Player, index: usize) {
+        let Some(path) = self
+            .recent
+            .as_ref()
+            .and_then(|history| history.paths().get(index))
+            .cloned()
+        else {
+            return;
+        };
+        if !path.is_file() {
+            ui.set_recent_message(
+                "ファイルが見つかりません。移動・削除された可能性があります".into(),
+            );
+            return;
+        }
+        ui.invoke_menu_close_now();
+        self.open(ui, path, "open_recent");
+    }
+
+    fn remove_recent(&mut self, ui: &Player, index: usize) {
+        if self
+            .recent()
+            .and_then(|history| history.remove(index))
+            .is_ok()
+        {
+            self.refresh_recent(ui);
+        } else {
+            ui.set_recent_message("履歴を保存できませんでした".into());
+        }
+    }
+
     fn current_settings(&self, ui: &Player) -> Settings {
         Settings {
             output_device: self.preferred_device.clone(),
@@ -329,6 +397,9 @@ impl App {
         fill_hotkey_form(win, &target.hotkeys);
         // General
         win.set_restore_volume(target.restore_volume);
+        win.set_remember_recent(target.remember_recent);
+        win.set_recent_limit_text(target.recent_limit.to_string().into());
+        win.set_recent_status("".into());
         win.set_restore_speed(target.restore_speed);
         win.set_restore_loop_track(target.restore_loop_track);
         win.set_default_volume_text(target.default_volume.to_string().into());
@@ -362,6 +433,9 @@ impl App {
             "hotkeys" => fill_hotkey_form(win, &d.hotkeys),
             "general" => {
                 win.set_restore_volume(d.restore_volume);
+                win.set_remember_recent(d.remember_recent);
+                win.set_recent_limit_text(d.recent_limit.to_string().into());
+                win.set_recent_status("".into());
                 win.set_restore_speed(d.restore_speed);
                 win.set_restore_loop_track(d.restore_loop_track);
                 win.set_default_volume_text(d.default_volume.to_string().into());
@@ -464,6 +538,13 @@ impl App {
             restore_speed: win.get_restore_speed(),
             restore_loop_track: win.get_restore_loop_track(),
             default_volume,
+            remember_recent: win.get_remember_recent(),
+            recent_limit: settings::parse_int_range(
+                win.get_recent_limit_text().as_str(),
+                1,
+                MAX_LIMIT,
+                "履歴の保存件数",
+            )?,
             output_device,
             volume: base.volume,
             muted: base.muted,
@@ -529,6 +610,19 @@ impl App {
         let minimap_changed = next.minimap_visible != prev.minimap_visible
             || next.minimap_height != prev.minimap_height;
         self.prefs = next.clone();
+        if next.recent_limit != prev.recent_limit {
+            let limit = next.recent_limit as usize;
+            if next.recent_limit < prev.recent_limit
+                && self
+                    .recent()
+                    .and_then(|history| history.truncate(limit))
+                    .is_err()
+            {
+                win.set_recent_status("履歴の件数を変更できませんでした".into());
+            } else {
+                win.set_recent_status("".into());
+            }
+        }
         if prev.hotkeys != next.hotkeys {
             update_hotkey_labels(ui, &next.hotkeys);
             self.show_repeat(ui);
@@ -837,6 +931,19 @@ impl App {
                     ui.set_info(format!("{} Hz", info.rate).into());
                     ui.set_channels(if info.channels == 1 { "Mono" } else { "Stereo" }.into());
                     self.start_wave(ui);
+                    if self.prefs.remember_recent {
+                        let path = self.path.clone();
+                        let limit = self.prefs.recent_limit as usize;
+                        if self
+                            .recent()
+                            .and_then(|history| history.remember(&path, limit))
+                            .is_err()
+                        {
+                            ui.set_notice("最近再生した曲の履歴を保存できませんでした".into());
+                        } else if ui.get_recent_menu_open() {
+                            self.refresh_recent(ui);
+                        }
+                    }
                 }
                 Event::OutputReady => self.mark("output_ready", when),
                 Event::Progress {
@@ -1448,6 +1555,29 @@ fn open_settings(state: &Rc<RefCell<App>>, ui: &Player) {
             let ui_weak = ui.as_weak();
             let win_weak = win.as_weak();
             let st = state.clone();
+            win.on_clear_recent(move || {
+                if let Some(win) = win_weak.upgrade() {
+                    let mut app = st.borrow_mut();
+                    let result = app.recent().and_then(Recent::clear);
+                    if result.is_ok()
+                        && let Some(ui) = ui_weak.upgrade().filter(Player::get_recent_menu_open)
+                    {
+                        app.refresh_recent(&ui);
+                    }
+                    win.set_recent_status(
+                        if result.is_ok() {
+                            "履歴を削除しました"
+                        } else {
+                            "履歴を削除できませんでした"
+                        }
+                        .into(),
+                    );
+                }
+            });
+
+            let ui_weak = ui.as_weak();
+            let win_weak = win.as_weak();
+            let st = state.clone();
             win.on_reset_section(move |section| {
                 if let (Some(ui), Some(win)) = (ui_weak.upgrade(), win_weak.upgrade()) {
                     st.borrow_mut().reset_settings_section(&ui, &win, &section);
@@ -1619,6 +1749,7 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
         device_entries: Vec::new(),
         device_watcher: None,
         prefs: initial.clone(),
+        recent: None,
         cache_epoch: Arc::new(AtomicU64::new(0)),
         expanded_height: None,
         always_on_top: false,
@@ -1840,6 +1971,27 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
     });
     let state = app.clone();
     let weak = ui.as_weak();
+    ui.on_open_recent(move |index| {
+        if let Some(ui) = weak.upgrade() {
+            state.borrow_mut().open_recent(&ui, index as usize);
+        }
+    });
+    let state = app.clone();
+    let weak = ui.as_weak();
+    ui.on_remove_recent(move |index| {
+        if let Some(ui) = weak.upgrade() {
+            state.borrow_mut().remove_recent(&ui, index as usize);
+        }
+    });
+    let state = app.clone();
+    let weak = ui.as_weak();
+    ui.on_refresh_recent(move || {
+        if let Some(ui) = weak.upgrade() {
+            state.borrow_mut().refresh_recent(&ui);
+        }
+    });
+    let state = app.clone();
+    let weak = ui.as_weak();
     ui.on_action(move |cmd| {
         let Some(ui) = weak.upgrade() else {
             return;
@@ -1950,23 +2102,36 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
         state.borrow().hide_settings();
         slint::CloseRequestResponse::HideWindow
     });
-    ui.show()?;
-    {
-        let app_ref = app.borrow();
-        let target_h = base_window_height(
-            ui.get_waves(),
-            app_ref.prefs.minimap_visible,
-            app_ref.prefs.minimap_height,
-        );
-        if (target_h - 230.).abs() > 0.5 {
-            ui.window().with_winit_window(|window| {
+    let startup_error = Rc::new(RefCell::new(None));
+    let error = startup_error.clone();
+    let weak = ui.as_weak();
+    let state = app.clone();
+    slint::spawn_local(async move {
+        let Some(ui) = weak.upgrade() else { return };
+        // Slint creates the native window when the event loop starts. Attach before
+        // showing it so the first TaskbarButtonCreated notification is received.
+        let window = ui.window().winit_window().await;
+        if let Ok(window) = &window {
+            crate::taskbar::install(&ui, window);
+            let app_ref = state.borrow();
+            let target_h = base_window_height(
+                ui.get_waves(),
+                app_ref.prefs.minimap_visible,
+                app_ref.prefs.minimap_height,
+            );
+            if (target_h - 230.).abs() > 0.5 {
                 window.set_min_inner_size(Some(LogicalSize::new(MIN_WIDTH, target_h)));
                 let scale = window.scale_factor();
                 let size = window.inner_size().to_logical::<f64>(scale);
                 let _ = window.request_inner_size(LogicalSize::new(size.width, target_h));
-            });
+            }
         }
-    }
+        if let Err(err) = ui.show() {
+            *error.borrow_mut() = Some(err);
+            let _ = slint::quit_event_loop();
+        }
+    })
+    .map_err(|e| slint::PlatformError::OtherError(Box::new(e)))?;
     let state = app.clone();
     let weak = ui.as_weak();
     let mut accepted = false;
@@ -2008,7 +2173,8 @@ pub fn run(path: Option<PathBuf>) -> Result<(), slint::PlatformError> {
             ui.set_notice(notice.as_str().into());
         }
     }
-    let result = slint::run_event_loop();
+    let result = slint::run_event_loop()
+        .and_then(|()| startup_error.borrow_mut().take().map_or(Ok(()), Err));
     let mut app = app.borrow_mut();
     app.settings_win = None;
     app.device_watcher = None;

@@ -36,4 +36,6 @@ The file picker skips adding tracks to Windows Recent Items, and **ファイル*
 
 The shortcuts above are defaults. Open **ファイル → 設定… → ホットキー**, click a binding box, and press a key combination or scroll over the box to record a replacement. Press Esc to cancel recording. Use **初期化** to restore the row's defaults or **クリア** to remove its bindings.
 
-Themes, language switching, and recent files are planned for later compatibility milestones. See the [design notes in Japanese](PLAN.md) and [resampling benchmark results](docs/resampling.md).
+Use the **ファイル → 最近再生した曲** submenu to reopen or remove an individual track. Under **設定 → 一般**, you can clear the history and change its limit (50 tracks by default). Windows taskbar thumbnails provide play/pause, stop, return to start, and mute controls.
+
+Themes and language switching are planned for later compatibility milestones. See the [design notes in Japanese](PLAN.md) and [resampling benchmark results](docs/resampling.md).

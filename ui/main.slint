@@ -1,4 +1,4 @@
-import { InputBox } from "settings.slint";
+import { InputBox, CheckMark, CaptionHighlight } from "settings.slint";
 export { SettingsWindow, HotkeyRow } from "settings.slint";
 
 struct MenuEntry {
@@ -11,25 +11,35 @@ struct MenuEntry {
     disabled: bool,
 }
 
-component CheckMark inherits Path {
-    width: 11px;
-    height: 9px;
-    viewbox-width: 11;
-    viewbox-height: 9;
-    stroke: #76ee76;
-    stroke-width: 1.9px;
-    stroke-line-cap: round;
-    stroke-line-join: round;
-    MoveTo { x: 1.2; y: 4.8; }
-    LineTo { x: 4.3; y: 7.8; }
-    LineTo { x: 9.8; y: 1.4; }
-}
+export struct RecentEntry { name: string, path: string }
 
 component Label inherits Text {
     color: #ffffff;
     font-size: 12px;
     vertical-alignment: center;
     overflow: elide;
+}
+
+component RecentTrackLabel inherits Rectangle {
+    in property <string> text;
+    in property <length> font-size: 12px;
+    in property <color> text-color: #ffffff;
+    in property <bool> scroll;
+    in property <duration> scroll-start;
+    private property <bool> moving: root.scroll && text-label.preferred-width > root.width;
+    private property <length> repeat-width: text-label.preferred-width + 28px;
+    private property <length> offset: root.moving
+        ? mod((animation-tick() - root.scroll-start) / 1s * 44px, root.repeat-width) : 0px;
+    clip: true;
+    text-label := Label {
+        x: -root.offset;
+        width: root.moving ? self.preferred-width : root.width;
+        text: root.text; font-size: root.font-size; color: root.text-color;
+    }
+    if root.moving: Label {
+        x: root.repeat-width - root.offset; width: text-label.preferred-width;
+        text: root.text; font-size: root.font-size; color: root.text-color;
+    }
 }
 
 component Button inherits Rectangle {
@@ -101,6 +111,13 @@ export component Player inherits Window {
     in property <bool> logging;
     in property <bool> has-file;
     in property <bool> ready;
+    callback refresh-taskbar(bool);
+    changed ready => {
+        if (!root.ready && root.nav-open) { root.close-nav(); }
+        root.refresh-taskbar(false);
+    }
+    changed playing => { root.refresh-taskbar(false); }
+    changed muted => { root.refresh-taskbar(false); }
     in property <bool> playing;
     in property <bool> muted;
     in property <bool> looping;
@@ -171,6 +188,7 @@ export component Player inherits Window {
         root.sub-menu-hovered = false;
         root.sub-menu = -1;
     }
+    changed recent-menu-open => { if (root.recent-menu-open) { root.refresh-recent(); } }
     changed sub-menu => {
         if (root.sub-menu == 3) {
             root.action("device-menu");
@@ -183,6 +201,12 @@ export component Player inherits Window {
     }
 
     in-out property <bool> nav-open;
+    out property <bool> recent-menu-open: root.menu == 0 && root.menu-ready && root.sub-menu == 4;
+    in property <[RecentEntry]> recent-entries;
+    in property <string> recent-message;
+    callback open-recent(int);
+    callback remove-recent(int);
+    callback refresh-recent();
     in-out property <bool> nav-range;
     in-out property <string> nav-from;
     in-out property <string> nav-to;
@@ -202,7 +226,6 @@ export component Player inherits Window {
         root.nav-open = false;
         keys.focus();
     }
-    changed ready => { if (!root.ready && root.nav-open) { root.close-nav(); } }
     forward-focus: keys;
     keys := FocusScope {
         key-pressed(e) => {
@@ -292,7 +315,7 @@ export component Player inherits Window {
         // Window buttons: Minimize, Maximize/Restore, Close (drawn as crisp vector shapes)
         Rectangle {
             x: parent.width - 102px; y: 0px; width: 34px; height: 26px;
-            background: min-area.pressed ? #46643c : min-area.has-hover ? #3c3c3c : transparent;
+            CaptionHighlight { hovered: min-area.has-hover; pressed: min-area.pressed; }
             Rectangle { x: 12px; y: 13px; width: 10px; height: 1px; background: #ffffff; }
             min-area := TouchArea {
                 accessible-role: button;
@@ -304,23 +327,20 @@ export component Player inherits Window {
             x: parent.width - 68px; y: 0px; width: 34px; height: 26px;
             private property <bool> show-restore: root.is-maximized || root.is-fullscreen;
             private property <color> glyph-color: root.size-locked && !self.show-restore ? #787878 : #ffffff;
-            background: !max-area.enabled ? transparent : max-area.pressed ? #46643c : max-area.has-hover ? #3c3c3c : transparent;
+            CaptionHighlight { hovered: max-area.enabled && max-area.has-hover; pressed: max-area.pressed; }
             if !self.show-restore: Rectangle {
                 x: 12px; y: 8px; width: 10px; height: 10px;
                 border-width: 1px; border-color: max-btn.glyph-color; background: transparent;
             }
-            if self.show-restore: Rectangle {
+            if self.show-restore: Path {
                 x: 11px; y: 7px; width: 11px; height: 11px;
-                background: transparent;
-                Rectangle {
-                    x: 3px; y: 0px; width: 8px; height: 8px;
-                    border-width: 1px; border-color: max-btn.glyph-color; background: transparent;
-                }
-                Rectangle {
-                    x: 0px; y: 3px; width: 8px; height: 8px;
-                    border-width: 1px; border-color: max-btn.glyph-color;
-                    background: max-area.pressed ? #46643c : max-area.has-hover ? #3c3c3c : #2d2d2d;
-                }
+                viewbox-width: 11; viewbox-height: 11;
+                stroke: max-btn.glyph-color; stroke-width: 1px;
+                MoveTo { x: 3.5; y: 3.5; } LineTo { x: 3.5; y: 0.5; }
+                LineTo { x: 10.5; y: 0.5; } LineTo { x: 10.5; y: 7.5; }
+                LineTo { x: 7.5; y: 7.5; }
+                MoveTo { x: 0.5; y: 3.5; } LineTo { x: 7.5; y: 3.5; }
+                LineTo { x: 7.5; y: 10.5; } LineTo { x: 0.5; y: 10.5; } Close {}
             }
             max-area := TouchArea {
                 enabled: !root.size-locked || root.is-maximized || root.is-fullscreen;
@@ -331,7 +351,10 @@ export component Player inherits Window {
         }
         Rectangle {
             x: parent.width - 34px; y: 0px; width: 34px; height: 26px;
-            background: close-area.pressed ? #9a2a2a : close-area.has-hover ? #c42b1c : transparent;
+            CaptionHighlight {
+                hovered: close-area.has-hover; pressed: close-area.pressed;
+                hover-color: #c42b1c; press-color: #9a2a2a;
+            }
             Path {
                 x: 12px; y: 8px; width: 10px; height: 10px;
                 viewbox-width: 10; viewbox-height: 10;
@@ -616,6 +639,7 @@ export component Player inherits Window {
     private property <[MenuEntry]> items:
         menu == 0 ? [
             {name: "開く…", shortcut: root.shortcut-label("open", root.hotkey-labels), cmd: "open", checked: false, sep: false, submenu: false, disabled: false},
+            {name: "最近再生した曲", shortcut: "", cmd: "noop", checked: false, sep: false, submenu: true, disabled: false},
             {name: "ファイルの場所を開く", shortcut: "", cmd: "open-location", checked: false, sep: false, submenu: false, disabled: !root.has-file},
             {name: "ターミナルで開く", shortcut: "", cmd: "open-terminal", checked: false, sep: false, submenu: false, disabled: !root.has-file},
             {name: "設定…", shortcut: "", cmd: "settings", checked: false, sep: false, submenu: false, disabled: false},
@@ -707,7 +731,8 @@ export component Player inherits Window {
                         background:
                             (!item.disabled && drop-area.has-hover && drop-area.hover-row == i)
                                 || (root.menu-ready
-                                    && ((root.menu == 1 && root.sub-menu == 2 && i == 7)
+                                    && ((root.menu == 0 && root.sub-menu == 4 && i == 1)
+                                        || (root.menu == 1 && root.sub-menu == 2 && i == 7)
                                         || (root.menu == 2 && root.sub-menu == 0 && i == 2)
                                         || (root.menu == 2 && root.sub-menu == 1 && i == 3)
                                         || (root.menu == 3 && root.sub-menu == 3 && i == 1)))
@@ -755,6 +780,7 @@ export component Player inherits Window {
                         x: 0px; y: 0px; width: parent.width; height: parent.height;
                         private property <int> hover-row: clamp(floor((self.mouse-y - 2px) / root.row-height), 0, max(0, root.items.length - 1));
                         private property <int> hovered-sub-menu:
+                            root.menu == 0 && self.hover-row == 1 ? 4 :
                             root.menu == 1 && self.hover-row == 7 ? 2 :
                             root.menu == 2 && self.hover-row == 2 ? 0 :
                             root.menu == 2 && self.hover-row == 3 ? 1 :
@@ -781,7 +807,11 @@ export component Player inherits Window {
                         scroll-event => { return reject; }
                         clicked => {
                             if (self.hover-row >= 0 && self.hover-row < root.items.length && !root.items[self.hover-row].disabled) {
-                                root.menu-select(root.items[self.hover-row].cmd);
+                                if (self.hovered-sub-menu >= 0) {
+                                    root.sub-menu = self.hovered-sub-menu;
+                                } else {
+                                    root.menu-select(root.items[self.hover-row].cmd);
+                                }
                             }
                         }
                     }
@@ -914,6 +944,129 @@ export component Player inherits Window {
                         }
                     }
                 }
+            }
+        }
+        // Recent tracks, to the right of the File menu.
+        if root.recent-menu-open: recent-panel := Rectangle {
+            x: 227px;
+            y: min(28px, max(0px, parent.height - self.height - 4px));
+            width: min(root.recent-entries.length == 0 ? 140px : 252px, parent.width - self.x - 4px);
+            height: min(recent-list.content-height + self.feedback-height + 4px, parent.height - 6px);
+            private property <length> feedback-height: root.recent-message == "" ? 0px : 30px;
+            private property <length> item-height: 34px;
+            private property <length> scroll-gutter: 7px;
+            private property <length> delete-size: 24px;
+            private property <length> delete-x: recent-list.width - self.scroll-gutter - self.delete-size - 2px;
+            private property <length> delete-y: (self.item-height - self.delete-size) / 2;
+            private property <int> hovered-track: recent-area.has-hover && recent-area.hover-body
+                && recent-area.hover-row >= 0 && recent-area.hover-row < root.recent-entries.length
+                ? recent-area.hover-row : -1;
+            private property <int> scrolling-track: -1;
+            private property <duration> hover-start;
+            private property <duration> scroll-start;
+            background: #2b2b2b;
+            border-width: 1px; border-color: #555555;
+            opacity: root.menu-opacity;
+            clip: true;
+
+            changed hovered-track => {
+                self.scrolling-track = -1;
+                self.hover-start = animation-tick();
+                scroll-delay.interval = 500ms;
+                scroll-delay.running = self.hovered-track >= 0;
+            }
+            scroll-delay := Timer {
+                running: false;
+                interval: 500ms;
+                triggered => {
+                    let now = animation-tick();
+                    let remaining = 500ms - (now - recent-panel.hover-start);
+                    if (recent-panel.hovered-track < 0) {
+                        self.running = false;
+                    } else if (remaining > 0ms) {
+                        self.interval = remaining;
+                    } else {
+                        self.running = false;
+                        recent-panel.scroll-start = now;
+                        recent-panel.scrolling-track = recent-panel.hovered-track;
+                    }
+                }
+            }
+            TouchArea {
+                changed has-hover => { if (self.has-hover) { root.sub-menu-hovered = true; } }
+            }
+            recent-list := Flickable {
+                x: 2px; y: 2px; width: parent.width - 4px; height: parent.height - parent.feedback-height - 4px;
+                content-width: self.width;
+                content-height: max(1, root.recent-entries.length) * recent-panel.item-height;
+                if root.recent-entries.length == 0: Label {
+                    x: 8px; y: 0px; height: recent-panel.item-height;
+                    color: #bbb; text: "履歴はありません";
+                }
+                for entry[i] in root.recent-entries: Rectangle {
+                    x: 0px; y: i * recent-panel.item-height;
+                    width: parent.width - recent-panel.scroll-gutter; height: recent-panel.item-height;
+                    Rectangle {
+                        x: 0px; y: 0px; width: recent-panel.delete-x - 2px; height: parent.height;
+                        border-radius: 2px;
+                        background: recent-panel.hovered-track == i ? #3e3e3e : transparent;
+                        RecentTrackLabel {
+                            x: 8px; y: 1px; width: parent.width - 12px; height: 17px;
+                            text: entry.name;
+                            scroll: recent-panel.scrolling-track == i && recent-panel.hovered-track == i;
+                            scroll-start: recent-panel.scroll-start;
+                        }
+                        RecentTrackLabel {
+                            x: 8px; y: 17px; width: parent.width - 12px; height: 15px;
+                            text-color: #b5b5b5; font-size: 10px; text: entry.path;
+                            scroll: recent-panel.scrolling-track == i && recent-panel.hovered-track == i;
+                            scroll-start: recent-panel.scroll-start;
+                        }
+                    }
+                    Rectangle {
+                        x: recent-panel.delete-x; y: recent-panel.delete-y;
+                        width: recent-panel.delete-size; height: recent-panel.delete-size;
+                        border-radius: 2px;
+                        background: recent-area.has-hover && recent-area.hover-row == i && recent-area.hover-delete
+                            ? #585858 : transparent;
+                        Label { text: "×"; font-size: 15px; horizontal-alignment: center; }
+                    }
+                }
+                recent-area := TouchArea {
+                    x: 0px; y: 0px; width: recent-list.width; height: recent-list.content-height;
+                    private property <int> hover-row: floor(self.mouse-y / recent-panel.item-height);
+                    private property <length> row-y: self.mouse-y - self.hover-row * recent-panel.item-height;
+                    private property <bool> hover-body: self.mouse-x >= 0px && self.mouse-x < recent-panel.delete-x - 2px;
+                    private property <bool> hover-delete:
+                        self.mouse-x >= recent-panel.delete-x && self.mouse-x < recent-panel.delete-x + recent-panel.delete-size
+                        && self.row-y >= recent-panel.delete-y && self.row-y < recent-panel.delete-y + recent-panel.delete-size;
+                    changed has-hover => { root.sub-menu-hovered = self.has-hover; }
+                    pointer-event(e) => {
+                        if (e.kind == PointerEventKind.move && self.has-hover) { root.sub-menu-hovered = true; }
+                    }
+                    scroll-event => { return reject; }
+                    clicked => {
+                        if (self.hover-row >= 0 && self.hover-row < root.recent-entries.length) {
+                            if (self.hover-delete) { root.remove-recent(self.hover-row); }
+                            else if (self.hover-body) { root.open-recent(self.hover-row); }
+                        }
+                    }
+                }
+            }
+            if recent-list.content-height > recent-list.height: Rectangle {
+                x: parent.width - 6px; y: recent-list.y; width: 3px; height: recent-list.height;
+                background: #393939; border-radius: 2px;
+                Rectangle {
+                    width: parent.width;
+                    height: max(10px, parent.height * recent-list.height / recent-list.content-height);
+                    y: (parent.height - self.height) * clamp(-recent-list.content-y / (recent-list.content-height - recent-list.height), 0, 1);
+                    background: #838383; border-radius: 2px;
+                }
+            }
+            if root.recent-message != "": Text {
+                x: 8px; y: parent.height - parent.feedback-height; width: parent.width - 16px;
+                height: parent.feedback-height; vertical-alignment: center; wrap: word-wrap;
+                font-size: 11px; color: #ffbf82; text: root.recent-message;
             }
         }
     }

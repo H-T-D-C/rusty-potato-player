@@ -15,6 +15,8 @@ pub struct Settings {
     pub restore_speed: bool,
     pub restore_loop_track: bool,
     pub default_volume: i32,
+    pub remember_recent: bool,
+    pub recent_limit: i32,
     // [audio]
     pub output_device: String,
     // [playback]
@@ -50,6 +52,8 @@ impl Default for Settings {
             restore_speed: true,
             restore_loop_track: true,
             default_volume: 80,
+            remember_recent: true,
+            recent_limit: crate::recent::DEFAULT_LIMIT,
             output_device: "default".into(),
             volume: 80,
             muted: false,
@@ -238,6 +242,23 @@ pub fn parse(text: &str) -> LoadOutcome {
     let mut invalid = Vec::new();
 
     // [general]
+    read_i32(
+        &doc,
+        "general",
+        "recent_limit",
+        "general.recent_limit",
+        1..=crate::recent::MAX_LIMIT,
+        &mut settings.recent_limit,
+        &mut invalid,
+    );
+    read_bool(
+        &doc,
+        "general",
+        "remember_recent",
+        "general.remember_recent",
+        &mut settings.remember_recent,
+        &mut invalid,
+    );
     read_bool(
         &doc,
         "general",
@@ -504,7 +525,7 @@ fn load_from(path: &Path) -> LoadOutcome {
     }
 }
 
-fn read_doc(path: &Path) -> io::Result<DocumentMut> {
+pub(crate) fn read_doc(path: &Path) -> io::Result<DocumentMut> {
     match fs::read_to_string(path) {
         Ok(s) => s.parse().map_err(io::Error::other),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(DocumentMut::new()),
@@ -512,12 +533,12 @@ fn read_doc(path: &Path) -> io::Result<DocumentMut> {
     }
 }
 
-fn write_doc(path: &Path, doc: &DocumentMut) -> io::Result<()> {
+pub(crate) fn write_doc(path: &Path, doc: &DocumentMut) -> io::Result<()> {
     let Some(dir) = path.parent() else {
         return Err(io::Error::other("Invalid settings path"));
     };
     fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!("settings.{}.tmp", std::process::id()));
+    let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
     if let Err(e) = fs::write(&tmp, doc.to_string()) {
         let _ = fs::remove_file(&tmp);
         return Err(e);
@@ -565,6 +586,24 @@ fn write_if<T: PartialEq>(
 fn apply_diff(doc: &mut DocumentMut, initial: &Settings, current: &Settings) -> io::Result<bool> {
     let mut changed = false;
     // [general]
+    write_if(
+        doc,
+        "general",
+        "recent_limit",
+        &initial.recent_limit,
+        &current.recent_limit,
+        |&v| Value::from(v as i64),
+        &mut changed,
+    )?;
+    write_if(
+        doc,
+        "general",
+        "remember_recent",
+        &initial.remember_recent,
+        &current.remember_recent,
+        |&v| Value::from(v),
+        &mut changed,
+    )?;
     write_if(
         doc,
         "general",
@@ -1115,6 +1154,8 @@ cache_limit_bytes = -1
             restore_speed: false,
             restore_loop_track: false,
             default_volume: 55,
+            remember_recent: false,
+            recent_limit: 12,
             output_device: "USB DAC (Audio)".into(),
             volume: 48,
             muted: true,
@@ -1162,6 +1203,15 @@ cache_limit_bytes = -1
         assert_eq!(read_hotkeys(&doc), Some(current.hotkeys));
         assert!(doc.to_string().contains("play = \"Space\" # custom"));
         assert!(doc.to_string().contains("unknown = \"value\""));
+    }
+
+    #[test]
+    fn invalid_recent_limits_keep_the_default() {
+        for invalid in ["0", "501", "\"50\""] {
+            let loaded = parse(&format!("[general]\nrecent_limit = {invalid}"));
+            assert_eq!(loaded.settings.recent_limit, crate::recent::DEFAULT_LIMIT);
+            assert!(loaded.notice.unwrap().contains("general.recent_limit"));
+        }
     }
 
     #[test]

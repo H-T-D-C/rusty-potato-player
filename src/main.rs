@@ -6,7 +6,9 @@ mod dialog;
 mod hotkeys;
 mod logger;
 mod playback;
+mod recent;
 mod settings;
+mod taskbar;
 mod waveform;
 
 slint::include_modules!();
